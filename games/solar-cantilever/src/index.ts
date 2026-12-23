@@ -10,40 +10,14 @@ import { createSolarAudio, type SolarAudio } from './audio';
 import { getLevelConfig, RESOLUTION_HEIGHT, RESOLUTION_WIDTH } from './levels';
 import { generateLevelMeshes, generateLevelSpecificMeshes } from './meshes';
 import { createInitialState, stepSolarPhysics } from './physics';
+import { createSolarRenderer } from './render';
 import { buildDebugOverlayGeometry, buildRenderFrame } from './scene';
 import { deserializeSolarState, serializeSolarState, SOLAR_STATE_VERSION } from './serialize';
-import type { MeshData, MeshId, SolarRenderFrame, SolarRenderer, SolarState } from './types';
+import type { MeshData, MeshId, SolarRenderer, SolarState } from './types';
 
 export interface CreateSolarGameOptions {
-  /** Подключаемый 3D-рендер (games/solar-cantilever/src/render/ от prockit). */
+  /** Подключаемый 3D-рендер (по умолчанию — WebGL2-рендер из games/solar-cantilever/src/render/). */
   renderer?: SolarRenderer;
-}
-
-/**
- * Минимальный безопасный fallback-рендер (без шейдеров) до подключения
- * полноценного 3D-рендера из games/solar-cantilever/src/render/.
- */
-function createFallbackRenderer(): SolarRenderer {
-  let gl: WebGL2RenderingContext | null = null;
-  let width = RESOLUTION_WIDTH;
-  let height = RESOLUTION_HEIGHT;
-
-  return {
-    init(canvas: HTMLCanvasElement, _meshes: Record<MeshId, MeshData>): void {
-      width = canvas.width;
-      height = canvas.height;
-      gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
-    },
-    render(frame: SolarRenderFrame): void {
-      if (!gl) return;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, width, height);
-      const glow = frame.winGlow * 0.12;
-      // Чистое дневное небо Solar Cantilever (заглушка до подключения src/render/)
-      gl.clearColor(0.56 + glow, 0.78 + glow * 0.5, 0.94, 1.0);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    },
-  };
 }
 
 export function createGame(options?: CreateSolarGameOptions): CartridgeGame {
@@ -59,7 +33,7 @@ export function createGame(options?: CreateSolarGameOptions): CartridgeGame {
   let state: SolarState = createInitialState(0);
   let loadedMeshLevel = state.levelIndex;
   let meshes: Record<MeshId, MeshData> = generateLevelMeshes(getLevelConfig(loadedMeshLevel));
-  const renderer: SolarRenderer = options?.renderer ?? createFallbackRenderer();
+  const renderer: SolarRenderer = options?.renderer ?? createSolarRenderer();
   let rendererInitialized = false;
   let audioBridge: SolarAudio = createSolarAudio(null);
 

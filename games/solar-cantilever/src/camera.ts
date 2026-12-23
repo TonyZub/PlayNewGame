@@ -19,7 +19,7 @@ import {
 import { PIVOT_Y, RESOLUTION_HEIGHT, RESOLUTION_WIDTH } from './levels';
 import type { CameraState, RenderCamera, Vec3Tuple } from './types';
 
-export const CAMERA_TARGET: readonly [number, number, number] = [0, PIVOT_Y + 0.25, 0];
+export const CAMERA_TARGET: readonly [number, number, number] = [0, PIVOT_Y + 0.3, 0.35];
 export const CAMERA_UP: readonly [number, number, number] = [0, 1, 0];
 export const CAMERA_FOV_Y = 0.68;
 export const CAMERA_NEAR = 0.5;

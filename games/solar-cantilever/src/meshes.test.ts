@@ -81,8 +81,8 @@ describe('procedural 3D meshes (Solar Cantilever)', () => {
 
   it('carves a real physical and visual bridge gap on the left span of Level 0', () => {
     const level0 = LEVELS[0];
-    // Проверяем отсутствие плит в зоне разрыва моста x ∈ (-4.60, -3.35)
-    const inGap = level0.deckSegments.some((seg) => seg.minX < -4.0 && seg.maxX > -4.0);
+    // Проверяем отсутствие плит в зоне разрыва моста x ∈ (-3.10, -1.85)
+    const inGap = level0.deckSegments.some((seg) => seg.minX < -2.5 && seg.maxX > -2.5);
     expect(inGap).toBe(false);
   });
 });

@@ -46,28 +46,28 @@ const DEFAULT_PANS = [
     id: 0,
     localPos: [-3.85, 0.35, 2.05] as const,
     radius: PAN_RADIUS,
-    armAnchorX: -3.1,
+    armAnchorX: -3.85,
     armAnchorZ: 0.9,
   },
   {
     id: 1,
     localPos: [-3.85, 0.35, -2.05] as const,
     radius: PAN_RADIUS,
-    armAnchorX: -3.1,
+    armAnchorX: -3.85,
     armAnchorZ: -0.9,
   },
   {
     id: 2,
-    localPos: [3.85, 0.35, 2.05] as const,
+    localPos: [3.25, 0.35, 2.05] as const,
     radius: PAN_RADIUS,
-    armAnchorX: 3.1,
+    armAnchorX: 3.25,
     armAnchorZ: 0.9,
   },
   {
     id: 3,
-    localPos: [3.85, 0.35, -2.05] as const,
+    localPos: [3.25, 0.35, -2.05] as const,
     radius: PAN_RADIUS,
-    armAnchorX: 3.1,
+    armAnchorX: 3.25,
     armAnchorZ: -0.9,
   },
 ] as const;
@@ -119,32 +119,32 @@ const LEVEL_0: LevelConfig = {
   maxRoll: 0.56,
   maxPitch: 0.28,
   deckSegments: [
-    // Левый оторванный пролёт за разрывом моста (x ∈ [-5.55, -4.60])
-    { minX: -5.55, maxX: -4.6, minZ: -1.05, maxZ: 1.05, topY: 0.95, thickness: 0.36 },
-    // Основной пролёт с желобом и приёмником-призмой (разрыв на x ∈ (-4.60, -3.35))
-    { minX: -3.35, maxX: 5.45, minZ: -1.05, maxZ: 1.05, topY: 0.95, thickness: 0.36 },
+    // Левый оторванный пролёт за разрывом моста (x ∈ [-5.35, -3.10])
+    { minX: -5.35, maxX: -3.1, minZ: -1.05, maxZ: 1.05, topY: 0.95, thickness: 0.36 },
+    // Основной пролёт с желобом и приёмником-призмой (явный открытый разрыв на x ∈ (-3.10, -1.85))
+    { minX: -1.85, maxX: 5.55, minZ: -1.05, maxZ: 1.05, topY: 0.95, thickness: 0.36 },
   ],
   rails: [
     // Бортики на левом оторванном участке
-    { minX: -5.55, maxX: -4.6, minZ: 0.91, maxZ: 1.05, baseY: 0.95, height: 0.34 },
-    { minX: -5.55, maxX: -4.6, minZ: -1.05, maxZ: -0.91, baseY: 0.95, height: 0.34 },
-    { minX: -5.55, maxX: -5.4, minZ: -0.91, maxZ: 0.91, baseY: 0.95, height: 0.36 },
-    // Бортики основного желоба (оставляют разрыв моста слева открытым!)
-    { minX: -3.35, maxX: 5.45, minZ: 0.91, maxZ: 1.05, baseY: 0.95, height: 0.38 },
-    { minX: -3.35, maxX: 5.45, minZ: -1.05, maxZ: -0.91, baseY: 0.95, height: 0.38 },
+    { minX: -5.35, maxX: -3.1, minZ: 0.91, maxZ: 1.05, baseY: 0.95, height: 0.3 },
+    { minX: -5.35, maxX: -3.1, minZ: -1.05, maxZ: -0.91, baseY: 0.95, height: 0.3 },
+    { minX: -5.35, maxX: -5.2, minZ: -0.91, maxZ: 0.91, baseY: 0.95, height: 0.32 },
+    // Бортики основного желоба (оставляют разрыв моста слева полностью открытым!)
+    { minX: -1.85, maxX: 5.55, minZ: 0.91, maxZ: 1.05, baseY: 0.95, height: 0.32 },
+    { minX: -1.85, maxX: 5.55, minZ: -1.05, maxZ: -0.91, baseY: 0.95, height: 0.32 },
     // Правый торцевой упор за приёмником-призмой
-    { minX: 5.3, maxX: 5.45, minZ: -0.91, maxZ: 0.91, baseY: 0.95, height: 0.42 },
+    { minX: 5.4, maxX: 5.55, minZ: -0.91, maxZ: 0.91, baseY: 0.95, height: 0.38 },
   ],
   arches: [
-    { minX: -5.5, maxX: -4.62, bottomY: -0.55, topY: 0.59, thicknessZ: 1.55 },
-    { minX: -3.3, maxX: -0.35, bottomY: -0.65, topY: 0.59, thicknessZ: 1.6 },
-    { minX: 0.35, maxX: 2.75, bottomY: -0.65, topY: 0.59, thicknessZ: 1.6 },
-    { minX: 2.75, maxX: 5.25, bottomY: -0.55, topY: 0.59, thicknessZ: 1.55 },
+    { minX: -5.25, maxX: -3.15, bottomY: -0.55, topY: 0.59, thicknessZ: 1.55 },
+    { minX: -1.8, maxX: -0.4, bottomY: -0.62, topY: 0.59, thicknessZ: 1.6 },
+    { minX: 0.4, maxX: 2.85, bottomY: -0.62, topY: 0.59, thicknessZ: 1.6 },
+    { minX: 2.85, maxX: 5.4, bottomY: -0.55, topY: 0.59, thicknessZ: 1.55 },
   ],
   pans: DEFAULT_PANS,
   stoppers: DEFAULT_STOPPERS,
   prism: {
-    localPos: [4.62, 0.95 + BALL_RADIUS, 0],
+    localPos: [4.88, 0.95 + BALL_RADIUS, 0],
     radius: 0.72,
   },
   supplySlots: DEFAULT_SUPPLY_SLOTS,
@@ -153,13 +153,13 @@ const LEVEL_0: LevelConfig = {
   initialRollVel: 0.055,
   initialPitchVel: 0,
   initialCamera: {
-    azimuth: 0.28,
-    elevation: 0.33,
-    distance: 16.4,
+    azimuth: 0.16,
+    elevation: 0.3,
+    distance: 18.2,
   },
-  // Латунный шар катится влево по желобу в сторону разрыва моста (-3.35), оставляя ~1.2 с на перехват баланса
-  initialBallLocalPos: [-0.25, 0.95 + BALL_RADIUS, 0.02],
-  initialBallLocalVel: [-1.2, 0, 0.02],
+  // Латунный шар катится влево по желобу прямо к разрыву моста (-1.85), оставляя ~1.1 с на перехват баланса
+  initialBallLocalPos: [0.55, 0.95 + BALL_RADIUS, 0.02],
+  initialBallLocalVel: [-1.25, 0, 0.02],
   initialBlocks: [
     // Блок 0: лежит на левой ближней чаше (создаёт крен 25°)
     {
@@ -172,22 +172,22 @@ const LEVEL_0: LevelConfig = {
       angVel: [0, 0, 0],
       quat: [0, 0, 0, 1],
     },
-    // Блок 1: падает в воздухе справа над правой ближней чашей (витринный постер!)
+    // Блок 1: падает в воздухе справа над правой ближней чашей (витринный постер, чисто отделён от призмы!)
     {
       mode: 'falling',
       panIndex: -1,
       stackSlot: 0,
       massClass: 0,
-      pos: [3.34, 8.25, 2.02],
+      pos: [2.78, 7.35, 2.02],
       vel: [0.05, -4.1, -0.02],
       angVel: [0.65, 0.4, -0.85],
       quat: [0.14, 0.21, -0.18, 0.9502631],
       trail: [
-        { x: 3.31, y: 10.15, z: 2.03, vy: -1.6 },
-        { x: 3.32, y: 9.75, z: 2.03, vy: -2.2 },
-        { x: 3.325, y: 9.3, z: 2.025, vy: -2.8 },
-        { x: 3.33, y: 8.85, z: 2.025, vy: -3.4 },
-        { x: 3.336, y: 8.5, z: 2.02, vy: -3.8 },
+        { x: 2.75, y: 8.85, z: 2.03, vy: -1.6 },
+        { x: 2.758, y: 8.52, z: 2.03, vy: -2.2 },
+        { x: 2.765, y: 8.2, z: 2.025, vy: -2.8 },
+        { x: 2.771, y: 7.88, z: 2.025, vy: -3.4 },
+        { x: 2.776, y: 7.58, z: 2.02, vy: -3.8 },
       ],
     },
     // Блоки 2..4: резервные противовесы на причальной площадке у пирса

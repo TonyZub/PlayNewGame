@@ -518,36 +518,61 @@ function buildCantileverConcreteMesh(level: LevelConfig): MeshData {
     b.addBeveledBox(cx, cy, cz, seg.maxX - seg.minX, seg.thickness, seg.maxZ - seg.minZ, 0.055);
   }
 
-  // Выносные бетонные балки-кронштейны к боковым чашам противовесов
+  // Бетонные парапеты-бортики дорожки (светлый кремовый бетон для чистого силуэта и бликов)
+  for (const rail of level.rails) {
+    const cx = (rail.minX + rail.maxX) * 0.5;
+    const cz = (rail.minZ + rail.maxZ) * 0.5;
+    const bodyH = Math.max(0.08, rail.height - 0.05);
+    const cy = rail.baseY + bodyH * 0.5;
+    b.addBeveledBox(cx, cy, cz, rail.maxX - rail.minX, bodyH, rail.maxZ - rail.minZ, 0.025);
+  }
+
+  // Выносные бетонные балки-кронштейны к боковым чашам (встык к внешнему ободу, не заходя внутрь чаши)
   for (const pan of level.pans) {
     const [px, py, pz] = pan.localPos;
     const zSign = pz >= 0 ? 1 : -1;
     const beamStartZ = pan.armAnchorZ;
-    const beamEndZ = pz - zSign * (pan.radius * 0.55);
+    const beamEndZ = pz - zSign * (pan.radius * 0.92);
     const beamCenterZ = (beamStartZ + beamEndZ) * 0.5;
-    const beamLenZ = Math.abs(beamEndZ - beamStartZ) + 0.35;
+    const beamLenZ = Math.max(0.35, Math.abs(beamEndZ - beamStartZ) + 0.16);
 
-    // Поперечная балка от основного тела консоли к чаше
-    b.addBeveledBox(px, py - 0.18, beamCenterZ, 0.54, 0.34, beamLenZ, 0.05);
-    // Продольная стяжка к точке крепления armAnchorX
-    const linkCx = (px + pan.armAnchorX) * 0.5;
-    const linkLenX = Math.abs(px - pan.armAnchorX) + 0.45;
-    b.addBeveledBox(linkCx, py - 0.16, beamStartZ, linkLenX, 0.36, 0.42, 0.05);
+    // Поперечная балка от основного тела консоли к внешнему ободу чаши
+    b.addBeveledBox(px, py - 0.2, beamCenterZ, 0.48, 0.28, beamLenZ, 0.045);
+    // Продольная стяжка к точке крепления armAnchorX (если балка смещена по X)
+    const dxArm = Math.abs(px - pan.armAnchorX);
+    if (dxArm > 0.05) {
+      const linkCx = (px + pan.armAnchorX) * 0.5;
+      b.addBeveledBox(linkCx, py - 0.18, beamStartZ, dxArm + 0.42, 0.32, 0.38, 0.045);
+    }
   }
 
   return b.build();
 }
 
-/** Металлические направляющие бортики дорожки, проушины стопоров и арматура консоли. */
+/** Металлические накладки-поручни бортиков, нижние балки-стяжки под разрывом и проушины стопоров. */
 function buildCantileverMetalMesh(level: LevelConfig): MeshData {
   const b = new MeshBuilder();
 
+  // Тонкие тёмно-бронзовые накладки поверх бетонных парапетов (чёткий акцент без затемнения желоба)
   for (const rail of level.rails) {
     const cx = (rail.minX + rail.maxX) * 0.5;
     const cz = (rail.minZ + rail.maxZ) * 0.5;
-    const cy = rail.baseY + rail.height * 0.5;
-    b.addBeveledBox(cx, cy, cz, rail.maxX - rail.minX, rail.height, rail.maxZ - rail.minZ, 0.03);
+    const trimH = 0.055;
+    const cy = rail.baseY + rail.height - trimH * 0.5;
+    b.addBeveledBox(
+      cx,
+      cy,
+      cz,
+      rail.maxX - rail.minX,
+      trimH,
+      Math.max(0.08, (rail.maxZ - rail.minZ) * 0.82),
+      0.014,
+    );
   }
+
+  // Структурная стальная ферма-стяжка снизу между арками (связывает левый пролёт за разрывом моста)
+  b.addBeveledBox(-2.45, -0.46, 0.52, 2.2, 0.14, 0.16, 0.025);
+  b.addBeveledBox(-2.45, -0.46, -0.52, 2.2, 0.14, 0.16, 0.025);
 
   // Нижние металлические упоры-проушины под гидравлические стопоры
   for (const stopper of level.stoppers) {

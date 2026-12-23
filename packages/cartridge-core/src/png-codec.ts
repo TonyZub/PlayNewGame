@@ -9,6 +9,7 @@ export const PNG_COLOR_TYPE_RGB = 2;
 export const PNGM_CHUNK_TYPE = 'pnGm';
 export const PNGM_MAGIC = 'PG01';
 export const PNGM_FLAG_DEFLATE_RAW = 1;
+export const PNGM_FLAG_QUICKSAVE = 2;
 
 export type PngFilterMode = 'none' | 'sub' | 'up' | 'average' | 'paeth' | 'adaptive';
 

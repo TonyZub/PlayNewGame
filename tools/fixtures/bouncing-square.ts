@@ -121,7 +121,9 @@ export function createGame(): CartridgeGame {
     title: 'Bouncing Square',
     version: 1,
     resolution: [WIDTH, HEIGHT],
-    controlsHint: 'Arrows/WASD: nudge • Space: boost • F9: Snap',
+    controlsHint: 'Arrows/WASD: nudge | Space: boost | R: restart | F9: Snap',
+    tutorial:
+      'Use Arrow keys or WASD to nudge the bouncing square and Space to boost speed.\nEvery wall bounce deterministically shifts the square hue.\nPress R to restart or F9 to save the live moment as a new .png cartridge.',
   };
 
   let gl: WebGL2RenderingContext | null = null;

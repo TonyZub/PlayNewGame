@@ -12,6 +12,20 @@ export interface CartridgeMeta {
   resolution: [number, number];
   /** Краткая подсказка по управлению (1 строка). */
   controlsHint: string;
+  /** Краткое описание цели и управления на английском (строки через `\n`). */
+  tutorial?: string;
+}
+
+/**
+ * Данные единого DOM-баннера Game Over / Victory поверх канваса.
+ */
+export interface CartridgeStatusOverlay {
+  /** Заголовок баннера (например, "Caught in the Dark", "Beacon Lit!"). */
+  title: string;
+  /** Опциональное пояснение или подсказка под заголовком. */
+  subtitle?: string;
+  /** Текст кнопки рестарта (по умолчанию "Restart (R)"). */
+  actionLabel?: string;
 }
 
 /**
@@ -61,4 +75,7 @@ export interface CartridgeGame {
 
   /** Опционально: возврат данных для отладочного оверлея при анимации оживления кадра. */
   getDebugOverlayGeometry?(): Float32Array;
+
+  /** Опционально: данные баннера Game Over / Victory (null во время активной игры). */
+  getStatusOverlay?(): CartridgeStatusOverlay | null;
 }

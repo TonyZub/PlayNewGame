@@ -3,6 +3,7 @@ export type { Prng } from './bitstream';
 export {
   PNGM_CHUNK_TYPE,
   PNGM_FLAG_DEFLATE_RAW,
+  PNGM_FLAG_QUICKSAVE,
   PNGM_MAGIC,
   PNG_COLOR_TYPE_RGB,
   PNG_SIGNATURE,
@@ -64,9 +65,13 @@ export type {
 export {
   FIXED_DT,
   PNG_CANVAS_ELEMENT_ID,
+  PNG_MENU_ELEMENT_ID,
+  PNG_PLAY_BUTTON_ID,
+  PNG_RESTART_BUTTON_ID,
   PNG_SNAP_BUTTON_ID,
+  PNG_STATUS_ELEMENT_ID,
   bootCartridge,
   captureCanvasRgb,
 } from './runtime';
-export type { BootCartridgeOptions, CartridgeRuntimeHandle } from './runtime';
-export type { CartridgeGame, CartridgeMeta, InputSnapshot } from './types';
+export type { BootCartridgeOptions, BootOptions, CartridgeRuntimeHandle } from './runtime';
+export type { CartridgeGame, CartridgeMeta, CartridgeStatusOverlay, InputSnapshot } from './types';

@@ -5,10 +5,15 @@ import {
   BitWriter,
   FIXED_DT,
   HTML_RESET_GUARD,
+  PNGM_FLAG_QUICKSAVE,
   PNG_CANVAS_ELEMENT_ID,
   PNG_ENGINE_ELEMENT_ID,
+  PNG_MENU_ELEMENT_ID,
+  PNG_PLAY_BUTTON_ID,
+  PNG_RESTART_BUTTON_ID,
   PNG_SNAP_BUTTON_ID,
   PNG_STATE_ELEMENT_ID,
+  PNG_STATUS_ELEMENT_ID,
   base64ToBytes,
   bootCartridge,
   buildPolyglotCartridge,
@@ -22,6 +27,7 @@ import {
   parsePolyglot,
   verifyPolyglotHtml,
   type CartridgeGame,
+  type CartridgeStatusOverlay,
   type InputSnapshot,
 } from '@playnewgame/cartridge-core';
 
@@ -301,11 +307,18 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
     document.head.replaceChildren();
     document.body.replaceChildren();
     delete document.documentElement.dataset.pngReady;
+    delete document.documentElement.dataset.pngPaused;
   });
 
-  function createMiniGame(): { game: CartridgeGame; getState: () => { tick: number; x: number } } {
+  function createMiniGame(): {
+    game: CartridgeGame;
+    getState: () => { tick: number; x: number; renderCount: number };
+    setOverlay: (next: CartridgeStatusOverlay | null) => void;
+  } {
     let tick = 0;
     let x = 0;
+    let renderCount = 0;
+    let overlay: CartridgeStatusOverlay | null = null;
     const rng = mulberry32(1234);
 
     const game: CartridgeGame = {
@@ -315,6 +328,7 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
         version: 1,
         resolution: [16, 12],
         controlsHint: 'ArrowRight to move',
+        tutorial: 'Reach the beacon.\nAvoid shadows and collect oil.',
       },
       init() {
         // jsdom без WebGL2
@@ -322,6 +336,7 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
       loadDefaultState() {
         tick = 1;
         x = 5;
+        overlay = null;
         rng.state = 1234;
       },
       step(dt: number, input: InputSnapshot) {
@@ -331,7 +346,7 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
         x += move + (rng.int(0, 1) > 0 ? 1 : 0);
       },
       render() {
-        // no-op
+        renderCount += 1;
       },
       serializeState(): Uint8Array {
         const w = new BitWriter();
@@ -346,16 +361,25 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
         x = r.readSigned(16);
         rng.state = r.readBits(32);
       },
+      getStatusOverlay() {
+        return overlay;
+      },
     };
-    return { game, getState: () => ({ tick, x }) };
+    return {
+      game,
+      getState: () => ({ tick, x, renderCount }),
+      setOverlay: (next) => {
+        overlay = next;
+      },
+    };
   }
 
-  it('clears PNG garbage DOM, restores #png-state, handles input, and produces a valid Quine generation 2 cartridge', async () => {
+  it('clears PNG garbage DOM, restores #png-state, shows Saved state menu, and produces a valid Quine generation 2 cartridge', async () => {
     const initialRgb = makeRgb(16, 12, 11);
     const snapRgb = makeRgb(16, 12, 22);
     const engineJs = '/*quine-engine-v1*/console.info("boot");';
 
-    // Собираем картридж 1-го поколения с начальным стейтом (tick=10, x=50)
+    // Собираем картридж 1-го поколения с не-дефолтным стейтом (tick=10, x=50)
     const w0 = new BitWriter();
     w0.writeBits(10, 16);
     w0.writeSigned(50, 16);
@@ -380,23 +404,44 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
     const { game, getState } = createMiniGame();
 
     const handle = await bootCartridge(game, {
-      autoStart: false,
       captureRgb: () => snapRgb,
       onSnapDownload: (bytes, filename) => downloads.push({ bytes, filename }),
     });
     cleanup = () => handle.destroy();
 
-    // Мусорные байты PNG удалены, канвас и кнопка Snap созданы, флаг готовности выставлен
+    // Мусорные байты PNG удалены, канвас, меню и кнопка Snap созданы, флаг готовности выставлен
     expect(document.body.textContent).not.toContain('PNG');
     expect(document.getElementById(PNG_CANVAS_ELEMENT_ID)).toBe(handle.canvas);
     expect(document.getElementById(PNG_SNAP_BUTTON_ID)).toBe(handle.snapButton);
+    expect(document.getElementById(PNG_MENU_ELEMENT_ID)).toBe(handle.menuEl);
+    expect(document.getElementById(PNG_PLAY_BUTTON_ID)).toBe(handle.playButton);
     expect(document.querySelector('[data-png-snap]')).toBe(handle.snapButton);
     expect(document.documentElement.dataset.pngReady).toBe('1');
+    expect(document.documentElement.dataset.pngPaused).toBe('1');
     expect(document.getElementById(PNG_STATE_ELEMENT_ID)?.textContent).toBe(cart1.stateBase64);
     expect(document.getElementById(PNG_ENGINE_ELEMENT_ID)?.textContent).toBe(engineJs);
 
+    // По умолчанию старт на паузе; квиксейв показывает бейдж "Saved state" и кнопку "Resume"
+    expect(handle.isPaused()).toBe(true);
+    expect(handle.menuEl.hidden).toBe(false);
+    expect(handle.menuEl.querySelector('[data-png-saved]')?.textContent).toBe('Saved state');
+    expect(handle.playButton.textContent).toBe('Resume');
+    expect(handle.menuEl.textContent).toContain('Reach the beacon.');
+    expect(getState().renderCount).toBeGreaterThanOrEqual(1);
+
+    // Пока меню открыто, игровые клавиши не попадают в input.keysDown
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight' }));
+    expect(handle.input.keysDown.has('ArrowRight')).toBe(false);
+
     // Состояние восстановлено из #png-state
-    expect(getState()).toEqual({ tick: 10, x: 50 });
+    expect(getState().tick).toBe(10);
+    expect(getState().x).toBe(50);
+
+    // Клик по #png-play закрывает меню и снимает паузу
+    handle.playButton.click();
+    expect(handle.isPaused()).toBe(false);
+    expect(handle.menuEl.hidden).toBe(true);
+    expect(document.documentElement.dataset.pngPaused).toBe('0');
 
     // Симулируем ввод клавиши и шаг симуляции
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight' }));
@@ -405,7 +450,7 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
     expect(getState().tick).toBe(11);
     expect(getState().x).toBeGreaterThanOrEqual(52);
 
-    // Quine Snap → поколение 2 (test-snap.png)
+    // Quine Snap → поколение 2 (test-snap.png) с флагом PNGM_FLAG_QUICKSAVE
     const cart2Bytes = await handle.snap();
     expect(downloads).toHaveLength(1);
     expect(downloads[0].filename).toBe('test-snap.png');
@@ -417,6 +462,7 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
     expect(decoded2.height).toBe(12);
     expect(decoded2.rgb).toEqual(snapRgb);
     expect(decoded2.pnGm?.state).toEqual(game.serializeState());
+    expect((decoded2.pnGm?.flags ?? 0) & PNGM_FLAG_QUICKSAVE).toBe(PNGM_FLAG_QUICKSAVE);
 
     const parsed2 = await parsePolyglot(cart2Bytes);
     expect(parsed2.hasResetGuard).toBe(true);
@@ -425,29 +471,106 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
     expect(parsed2.engineJs).toBe(engineJs);
   });
 
-  it('falls back to loadDefaultState() when #png-state is absent and triggers Snap via F9 and button click', async () => {
+  it('shows Play menu for fresh start, closes on Space/Enter without leaking key, and allows Snap while paused', async () => {
     const downloads: Array<{ bytes: Uint8Array; filename: string }> = [];
     const { game, getState } = createMiniGame();
     const handle = await bootCartridge(game, {
-      autoStart: false,
       captureRgb: () => makeRgb(16, 12, 3),
       onSnapDownload: (bytes, filename) => downloads.push({ bytes, filename }),
     });
     cleanup = () => handle.destroy();
 
-    expect(getState()).toEqual({ tick: 1, x: 5 });
+    expect(getState().tick).toBe(1);
+    expect(getState().x).toBe(5);
     expect(document.documentElement.dataset.pngReady).toBe('1');
+    expect(handle.isPaused()).toBe(true);
+    expect(handle.menuEl.hidden).toBe(false);
+    expect(handle.menuEl.querySelector('[data-png-saved]')).toBeNull();
+    expect(handle.playButton.textContent).toBe('Play');
 
-    // Триггер Snap по F9
+    // Триггер Snap по F9 и кнопке #png-snap работает прямо на паузе
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'F9', cancelable: true }));
     await new Promise((r) => setTimeout(r, 80));
     expect(downloads).toHaveLength(1);
     expect(downloads[0].filename).toBe('test-snap.png');
 
-    // Триггер Snap по клику на кнопку #png-snap
     handle.snapButton.click();
     await new Promise((r) => setTimeout(r, 80));
     expect(downloads).toHaveLength(2);
     expect(downloads[1].filename).toBe('test-snap.png');
+
+    // Space закрывает меню и НЕ протекает в input.keysDown
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', cancelable: true }));
+    expect(handle.isPaused()).toBe(false);
+    expect(handle.menuEl.hidden).toBe(true);
+    expect(handle.input.keysDown.has('Space')).toBe(false);
+  });
+
+  it('renders #png-status banner from getStatusOverlay() and resets on #png-restart click and KeyR', async () => {
+    const { game, getState, setOverlay } = createMiniGame();
+    const handle = await bootCartridge(game, {
+      autoStart: true,
+      captureRgb: () => makeRgb(16, 12, 5),
+      onSnapDownload: () => {},
+    });
+    cleanup = () => handle.destroy();
+
+    // При autoStart: true стартовое меню сразу скрыто
+    expect(handle.isPaused()).toBe(false);
+    expect(handle.menuEl.hidden).toBe(true);
+    expect(document.getElementById(PNG_STATUS_ELEMENT_ID)).toBe(handle.statusEl);
+    expect(document.getElementById(PNG_RESTART_BUTTON_ID)).toBe(handle.restartButton);
+    expect(handle.statusEl.hidden).toBe(true);
+
+    // Продвигаем игру и имитируем Game Over
+    handle.stepOnce();
+    handle.stepOnce();
+    expect(getState().tick).toBe(3);
+
+    setOverlay({
+      title: 'Caught in the Dark',
+      subtitle: 'Aim your lantern to hold them back.',
+      actionLabel: 'Try Again (R)',
+    });
+    handle.stepOnce();
+
+    expect(handle.statusEl.hidden).toBe(false);
+    expect(handle.statusEl.querySelector('[data-png-status-title]')?.textContent).toBe(
+      'Caught in the Dark',
+    );
+    expect(handle.statusEl.querySelector('[data-png-status-subtitle]')?.textContent).toBe(
+      'Aim your lantern to hold them back.',
+    );
+    expect(handle.restartButton.textContent).toBe('Try Again (R)');
+
+    // Клик по #png-restart сбрасывает игру в стартовое состояние и скрывает баннер
+    const rendersBefore = getState().renderCount;
+    handle.restartButton.click();
+    expect(getState().tick).toBe(1);
+    expect(getState().x).toBe(5);
+    expect(getState().renderCount).toBeGreaterThan(rendersBefore);
+    expect(handle.statusEl.hidden).toBe(true);
+
+    // Снова вызываем баннер (победа) и проверяем, что Ctrl+R не перехватывается, а KeyR сбрасывает
+    handle.stepOnce();
+    setOverlay({ title: 'Beacon Lit!' });
+    handle.stepOnce();
+    expect(handle.statusEl.hidden).toBe(false);
+    expect(handle.restartButton.textContent).toBe('Restart (R)');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR', ctrlKey: true }));
+    expect(handle.statusEl.hidden).toBe(false);
+
+    // KeyR внутри текстового поля не перехватывается
+    const inputEl = document.createElement('input');
+    document.body.appendChild(inputEl);
+    inputEl.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR', bubbles: true }));
+    expect(handle.statusEl.hidden).toBe(false);
+    inputEl.remove();
+
+    // Чистый KeyR сбрасывает игру и скрывает баннер
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR', cancelable: true }));
+    expect(getState().tick).toBe(1);
+    expect(handle.statusEl.hidden).toBe(true);
   });
 });

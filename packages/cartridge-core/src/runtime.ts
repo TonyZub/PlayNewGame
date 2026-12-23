@@ -1,11 +1,12 @@
 /**
  * Автономный рантайм внутри PNG/HTML-картриджа: очистка DOM от мусорных байт PNG,
- * загрузка состояния из #png-state, цикл fixed-timestep (1/60), сбор InputSnapshot
- * и Quine-пересохранение (Snap / F9).
- * Источник требований: docs/SPEC.md §3.3, §3.5.
+ * загрузка состояния из #png-state, стартовое меню-туториал на паузе (#png-menu / #png-play),
+ * баннер Game Over / Victory (#png-status / #png-restart + KeyR), цикл fixed-timestep (1/60),
+ * сбор InputSnapshot и Quine-пересохранение (Snap / F9).
+ * Источник требований: docs/SPEC.md §3.3, §3.5 и docs/tasks/14-runtime-menu-restart.md.
  */
 
-import { decodePnGmPayload, rgbaToRgb } from './png-codec';
+import { PNGM_FLAG_QUICKSAVE, decodePnGmPayload, rgbaToRgb } from './png-codec';
 import {
   PNG_ENGINE_ELEMENT_ID,
   PNG_STATE_ELEMENT_ID,
@@ -13,16 +14,20 @@ import {
   buildPolyglotCartridge,
   type HtmlParser,
 } from './polyglot';
-import type { CartridgeGame, InputSnapshot } from './types';
+import type { CartridgeGame, CartridgeStatusOverlay, InputSnapshot } from './types';
 
 export const FIXED_DT = 1 / 60;
 const MAX_FRAME_DT = 0.1;
 
 export const PNG_CANVAS_ELEMENT_ID = 'png-canvas';
 export const PNG_SNAP_BUTTON_ID = 'png-snap';
+export const PNG_MENU_ELEMENT_ID = 'png-menu';
+export const PNG_PLAY_BUTTON_ID = 'png-play';
+export const PNG_STATUS_ELEMENT_ID = 'png-status';
+export const PNG_RESTART_BUTTON_ID = 'png-restart';
 
 export interface BootCartridgeOptions {
-  /** Автоматически запускать цикл requestAnimationFrame (по умолчанию true). */
+  /** Сразу запускать симуляцию без стартового меню-паузы (по умолчанию false в картридже). */
   autoStart?: boolean;
   /** Переопределить захват RGB-пикселей с канваса (для headless/unit-тестов). */
   captureRgb?: (canvas: HTMLCanvasElement) => Uint8Array;
@@ -32,10 +37,22 @@ export interface BootCartridgeOptions {
   parseHtml?: HtmlParser;
 }
 
+export type BootOptions = BootCartridgeOptions;
+
 export interface CartridgeRuntimeHandle {
   readonly canvas: HTMLCanvasElement;
   readonly snapButton: HTMLButtonElement;
+  readonly menuEl: HTMLDivElement;
+  readonly playButton: HTMLButtonElement;
+  readonly statusEl: HTMLDivElement;
+  readonly restartButton: HTMLButtonElement;
   readonly input: InputSnapshot;
+  /** Возвращает true, пока открыто стартовое меню и симуляция на паузе. */
+  isPaused(): boolean;
+  /** Закрывает стартовое меню и запускает симуляцию. */
+  resume(): void;
+  /** Сбрасывает игру в стартовое состояние, скрывает оверлеи и продолжает симуляцию. */
+  restart(): void;
   /** Делает один фиксированный шаг симуляции вручную (удобно для тестов). */
   stepOnce(): void;
   /** Запускает Quine-пересохранение текущего кадра и состояния в новый .png-картридж. */
@@ -45,7 +62,7 @@ export interface CartridgeRuntimeHandle {
 }
 
 /**
- * Снимает свежие пиксели с WebGL2 / WebGL / 2D-канваса и конвертирует RGBA → RGB (без альфы).
+ * Снимает свежие пиксели с WebGL2 / WebGL / 2D-канваса и конвертирует RGBA -> RGB (без альфы).
  * Вызывать синхронно сразу после `game.render(alpha)`!
  */
 export function captureCanvasRgb(canvas: HTMLCanvasElement): Uint8Array {
@@ -103,9 +120,134 @@ function clamp01(v: number): number {
   return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
 
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof (target as HTMLElement).tagName !== 'string') return false;
+  const el = target as HTMLElement;
+  const tag = el.tagName.toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+const OVERLAY_BACKDROP_CSS =
+  'position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:rgba(7,10,16,0.52);backdrop-filter:blur(3px);font-family:system-ui,-apple-system,sans-serif;color:#f3f5f8';
+const CARD_CSS =
+  'max-width:460px;width:100%;padding:22px 24px;border-radius:12px;border:1px solid rgba(255,255,255,0.18);background:rgba(13,17,25,0.9);box-shadow:0 18px 48px rgba(0,0,0,0.55);text-align:left;box-sizing:border-box';
+const PRIMARY_BTN_CSS =
+  'display:inline-flex;align-items:center;justify-content:center;padding:10px 22px;border:none;border-radius:8px;background:#f59e0b;color:#11161f;font:700 14px/1.2 system-ui,-apple-system,sans-serif;cursor:pointer';
+
+function createStartMenu(
+  game: CartridgeGame,
+  isSavedState: boolean,
+): { menuEl: HTMLDivElement; playButton: HTMLButtonElement } {
+  const menuEl = document.createElement('div');
+  menuEl.id = PNG_MENU_ELEMENT_ID;
+  menuEl.setAttribute('role', 'dialog');
+  menuEl.setAttribute('aria-modal', 'true');
+  menuEl.style.cssText = OVERLAY_BACKDROP_CSS;
+
+  const card = document.createElement('div');
+  card.style.cssText = CARD_CSS;
+
+  const header = document.createElement('div');
+  header.style.cssText =
+    'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px';
+
+  const title = document.createElement('h2');
+  title.textContent = game.meta.title;
+  title.style.cssText = 'margin:0;font:700 22px/1.2 system-ui,-apple-system,sans-serif;color:#fff';
+  header.appendChild(title);
+
+  if (isSavedState) {
+    const badge = document.createElement('span');
+    badge.setAttribute('data-png-saved', '');
+    badge.textContent = 'Saved state';
+    badge.style.cssText =
+      'padding:3px 9px;border-radius:999px;background:rgba(56,189,248,0.18);border:1px solid rgba(56,189,248,0.48);color:#bae6fd;font:600 11px/1.2 system-ui,-apple-system,sans-serif;white-space:nowrap';
+    header.appendChild(badge);
+  }
+  card.appendChild(header);
+
+  const body = document.createElement('div');
+  body.style.cssText = 'margin:0 0 14px;font-size:13px;line-height:1.5;color:#d6dce6';
+  const lines = (game.meta.tutorial?.trim() || game.meta.controlsHint)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  for (const line of lines) {
+    const p = document.createElement('p');
+    p.textContent = line;
+    p.style.cssText = 'margin:0 0 6px';
+    body.appendChild(p);
+  }
+  card.appendChild(body);
+
+  const hotkeys = document.createElement('div');
+  hotkeys.textContent = 'R - Restart  |  F9 - Snap .png';
+  hotkeys.style.cssText =
+    'margin:0 0 16px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);font:500 12px/1.3 system-ui,-apple-system,sans-serif;color:#9aa6b8';
+  card.appendChild(hotkeys);
+
+  const playButton = document.createElement('button');
+  playButton.id = PNG_PLAY_BUTTON_ID;
+  playButton.type = 'button';
+  playButton.setAttribute('data-png-play', '');
+  playButton.textContent = isSavedState ? 'Resume' : 'Play';
+  playButton.style.cssText = PRIMARY_BTN_CSS;
+  card.appendChild(playButton);
+
+  menuEl.appendChild(card);
+  return { menuEl, playButton };
+}
+
+function createStatusBanner(): {
+  statusEl: HTMLDivElement;
+  titleEl: HTMLHeadingElement;
+  subtitleEl: HTMLParagraphElement;
+  restartButton: HTMLButtonElement;
+} {
+  const statusEl = document.createElement('div');
+  statusEl.id = PNG_STATUS_ELEMENT_ID;
+  statusEl.setAttribute('role', 'status');
+  statusEl.hidden = true;
+  statusEl.style.cssText = OVERLAY_BACKDROP_CSS + ';display:none';
+
+  const card = document.createElement('div');
+  card.style.cssText = CARD_CSS + ';max-width:400px;text-align:center';
+
+  const titleEl = document.createElement('h2');
+  titleEl.setAttribute('data-png-status-title', '');
+  titleEl.style.cssText =
+    'margin:0 0 8px;font:700 22px/1.2 system-ui,-apple-system,sans-serif;color:#fff';
+  card.appendChild(titleEl);
+
+  const subtitleEl = document.createElement('p');
+  subtitleEl.setAttribute('data-png-status-subtitle', '');
+  subtitleEl.style.cssText = 'margin:0 0 18px;font-size:13px;line-height:1.45;color:#d6dce6';
+  card.appendChild(subtitleEl);
+
+  const restartButton = document.createElement('button');
+  restartButton.id = PNG_RESTART_BUTTON_ID;
+  restartButton.type = 'button';
+  restartButton.setAttribute('data-png-restart', '');
+  restartButton.textContent = 'Restart (R)';
+  restartButton.style.cssText = PRIMARY_BTN_CSS;
+  card.appendChild(restartButton);
+
+  statusEl.appendChild(card);
+  return { statusEl, titleEl, subtitleEl, restartButton };
+}
+
 /**
  * Точка входа картриджа: очищает DOM от бинарного текста PNG, инициализирует канвас и игру,
- * восстанавливает состояние из `#png-state`, запускает цикл fixed-timestep (1/60) и подключает `Snap`/`F9`.
+ * восстанавливает состояние из `#png-state`, показывает стартовое меню на паузе (если `!autoStart`),
+ * запускает цикл fixed-timestep (1/60), единый баннер статуса (`getStatusOverlay`) и `Snap`/`F9`.
  */
 export async function bootCartridge(
   game: CartridgeGame,
@@ -139,15 +281,15 @@ export async function bootCartridge(
   canvas.style.cssText = `display:block;max-width:100vw;max-height:100vh;width:min(100vw,calc(100vh*${width}/${height}));height:auto;aspect-ratio:${width}/${height};image-rendering:auto;touch-action:none`;
   document.body.appendChild(canvas);
 
-  // 4. Кнопка Snap (F9) поверх канваса
+  // 4. Кнопка Snap (F9) всегда поверх канваса и оверлеев (z-index: 30)
   const snapButton = document.createElement('button');
   snapButton.id = PNG_SNAP_BUTTON_ID;
   snapButton.type = 'button';
   snapButton.setAttribute('data-png-snap', '');
   snapButton.textContent = 'Snap (F9)';
-  snapButton.title = `${game.meta.controlsHint} • F9: Save PNG cartridge`;
+  snapButton.title = `${game.meta.controlsHint} | F9: Save PNG cartridge`;
   snapButton.style.cssText =
-    'position:fixed;top:10px;right:10px;z-index:10;padding:6px 12px;border:1px solid rgba(255,255,255,0.28);border-radius:6px;background:rgba(12,14,18,0.72);color:#f4f6f8;font:600 12px/1.2 system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(4px)';
+    'position:fixed;top:10px;right:10px;z-index:30;padding:6px 12px;border:1px solid rgba(255,255,255,0.28);border-radius:6px;background:rgba(12,14,18,0.78);color:#f4f6f8;font:600 12px/1.2 system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(4px)';
   document.body.appendChild(snapButton);
 
   // 5. Инициализация аудио, игры и восстановление состояния
@@ -160,19 +302,67 @@ export async function bootCartridge(
 
   game.init(canvas, audio);
 
+  let isSavedState = false;
   if (initialStateBase64.length > 0) {
     const pnGm = await decodePnGmPayload(base64ToBytes(initialStateBase64));
+    if ((pnGm.flags & PNGM_FLAG_QUICKSAVE) !== 0) {
+      isSavedState = true;
+    } else {
+      game.loadDefaultState();
+      isSavedState = !bytesEqual(pnGm.state, game.serializeState());
+    }
     game.deserializeState(pnGm.state);
   } else {
     game.loadDefaultState();
   }
 
-  // Первый рендер — мгновенный стоп-кадр до первого тика rAF
+  // 6. Создаём стартовое меню (#png-menu) и баннер статуса (#png-status)
+  const autoStart = options?.autoStart ?? false;
+  let paused = !autoStart;
+  const { menuEl, playButton } = createStartMenu(game, isSavedState);
+  if (!paused) {
+    menuEl.hidden = true;
+    menuEl.style.display = 'none';
+  }
+  document.body.appendChild(menuEl);
+
+  const { statusEl, titleEl, subtitleEl, restartButton } = createStatusBanner();
+  document.body.appendChild(statusEl);
+
+  let lastStatusKey = '';
+  const syncStatusOverlay = (): void => {
+    const overlay: CartridgeStatusOverlay | null =
+      !paused && game.getStatusOverlay ? game.getStatusOverlay() : null;
+    if (!overlay) {
+      if (lastStatusKey !== '') {
+        lastStatusKey = '';
+        statusEl.hidden = true;
+        statusEl.style.display = 'none';
+      }
+      return;
+    }
+    const subtitle = overlay.subtitle ?? '';
+    const actionLabel = overlay.actionLabel ?? 'Restart (R)';
+    const key = `${overlay.title}\0${subtitle}\0${actionLabel}`;
+    if (key === lastStatusKey) return;
+    lastStatusKey = key;
+    titleEl.textContent = overlay.title;
+    subtitleEl.textContent = subtitle;
+    subtitleEl.hidden = subtitle.length === 0;
+    subtitleEl.style.display = subtitle.length === 0 ? 'none' : '';
+    restartButton.textContent = actionLabel;
+    statusEl.hidden = false;
+    statusEl.style.display = 'flex';
+  };
+
+  // Первый рендер — живая сцена сразу видна под меню и готова к Snap
   let lastAlpha = 0;
   game.render(lastAlpha);
+  syncStatusOverlay();
   document.documentElement.dataset.pngReady = '1';
+  document.documentElement.dataset.pngPaused = paused ? '1' : '0';
 
-  // 6. Сбор InputSnapshot
+  // 7. Сбор InputSnapshot
   const input: InputSnapshot = {
     keysDown: new Set<string>(),
     pointerX: 0.5,
@@ -196,6 +386,66 @@ export async function bootCartridge(
   let accumulator = 0;
   let destroyed = false;
 
+  const tick = (now: number): void => {
+    if (destroyed || paused) {
+      rafId = 0;
+      return;
+    }
+    if (!snapping) {
+      const frameDt = Math.min(Math.max(0, (now - lastTime) / 1000), MAX_FRAME_DT);
+      lastTime = now;
+      accumulator += frameDt;
+      while (accumulator >= FIXED_DT) {
+        game.step(FIXED_DT, input);
+        input.wheelDelta = 0;
+        accumulator -= FIXED_DT;
+      }
+      lastAlpha = accumulator / FIXED_DT;
+      game.render(lastAlpha);
+      syncStatusOverlay();
+    }
+    rafId = requestAnimationFrame(tick);
+  };
+
+  const ensureLoopRunning = (): void => {
+    if (destroyed || paused || rafId !== 0) return;
+    lastTime = performance.now();
+    accumulator = 0;
+    rafId = requestAnimationFrame(tick);
+  };
+
+  const resume = (): void => {
+    unlockAudio();
+    if (!paused) return;
+    paused = false;
+    menuEl.hidden = true;
+    menuEl.style.display = 'none';
+    document.documentElement.dataset.pngPaused = '0';
+    input.keysDown.clear();
+    input.wheelDelta = 0;
+    syncStatusOverlay();
+    ensureLoopRunning();
+  };
+
+  const restart = (): void => {
+    unlockAudio();
+    if (paused) {
+      paused = false;
+      menuEl.hidden = true;
+      menuEl.style.display = 'none';
+      document.documentElement.dataset.pngPaused = '0';
+    }
+    input.keysDown.clear();
+    input.wheelDelta = 0;
+    accumulator = 0;
+    lastAlpha = 0;
+    lastTime = performance.now();
+    game.loadDefaultState();
+    game.render(0);
+    syncStatusOverlay();
+    ensureLoopRunning();
+  };
+
   const snap = async (): Promise<Uint8Array> => {
     if (snapping) {
       throw new Error('Snap already in progress');
@@ -204,7 +454,7 @@ export async function bootCartridge(
     snapButton.disabled = true;
     snapButton.textContent = 'Saving...';
     try {
-      // Синхронный рендер прямо перед readPixels гарантирует непустой WebGL-буфер
+      // Синхронный рендер прямо перед readPixels гарантирует чистый непустой <canvas>
       game.render(lastAlpha);
       const capture = options?.captureRgb ?? captureCanvasRgb;
       const rgb = capture(canvas);
@@ -219,6 +469,7 @@ export async function bootCartridge(
         gameId: game.meta.id,
         state,
         engineJs,
+        extraFlags: PNGM_FLAG_QUICKSAVE,
         parseHtml: options?.parseHtml,
       });
 
@@ -239,6 +490,18 @@ export async function bootCartridge(
     if (e.code === 'F9') {
       e.preventDefault();
       if (!snapping) void snap();
+      return;
+    }
+    if (e.code === 'KeyR' && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditableTarget(e.target)) {
+      e.preventDefault();
+      restart();
+      return;
+    }
+    if (paused) {
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        resume();
+      }
       return;
     }
     input.keysDown.add(e.code);
@@ -271,14 +534,24 @@ export async function bootCartridge(
     input.wheelDelta += e.deltaY;
   };
 
+  const stopOverlayPointer = (e: Event): void => {
+    e.stopPropagation();
+  };
+
   const onSnapClick = (e: MouseEvent): void => {
     e.stopPropagation();
     unlockAudio();
     if (!snapping) void snap();
   };
 
-  const onSnapPointerDown = (e: PointerEvent): void => {
+  const onPlayClick = (e: MouseEvent): void => {
     e.stopPropagation();
+    resume();
+  };
+
+  const onRestartClick = (e: MouseEvent): void => {
+    e.stopPropagation();
+    restart();
   };
 
   window.addEventListener('keydown', onKeyDown);
@@ -288,43 +561,33 @@ export async function bootCartridge(
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('wheel', onWheel, { passive: false });
-  snapButton.addEventListener('pointerdown', onSnapPointerDown);
+  snapButton.addEventListener('pointerdown', stopOverlayPointer);
   snapButton.addEventListener('click', onSnapClick);
+  menuEl.addEventListener('pointerdown', stopOverlayPointer);
+  playButton.addEventListener('click', onPlayClick);
+  statusEl.addEventListener('pointerdown', stopOverlayPointer);
+  restartButton.addEventListener('click', onRestartClick);
 
-  // 7. Цикл fixed-timestep (dt = 1/60)
+  // 8. Ручной шаг (для unit-тестов) и автозапуск при autoStart: true
   const stepOnce = (): void => {
     game.step(FIXED_DT, input);
     input.wheelDelta = 0;
     lastAlpha = 0;
     game.render(0);
+    syncStatusOverlay();
   };
 
-  const tick = (now: number): void => {
-    if (destroyed) return;
-    if (!snapping) {
-      const frameDt = Math.min(Math.max(0, (now - lastTime) / 1000), MAX_FRAME_DT);
-      lastTime = now;
-      accumulator += frameDt;
-      while (accumulator >= FIXED_DT) {
-        game.step(FIXED_DT, input);
-        input.wheelDelta = 0;
-        accumulator -= FIXED_DT;
-      }
-      lastAlpha = accumulator / FIXED_DT;
-      game.render(lastAlpha);
-    }
-    rafId = requestAnimationFrame(tick);
-  };
-
-  if (options?.autoStart ?? true) {
-    lastTime = performance.now();
-    rafId = requestAnimationFrame(tick);
+  if (!paused) {
+    ensureLoopRunning();
   }
 
   const destroy = (): void => {
     if (destroyed) return;
     destroyed = true;
-    if (rafId) cancelAnimationFrame(rafId);
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', onBlur);
@@ -332,15 +595,26 @@ export async function bootCartridge(
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);
     canvas.removeEventListener('wheel', onWheel);
-    snapButton.removeEventListener('pointerdown', onSnapPointerDown);
+    snapButton.removeEventListener('pointerdown', stopOverlayPointer);
     snapButton.removeEventListener('click', onSnapClick);
+    menuEl.removeEventListener('pointerdown', stopOverlayPointer);
+    playButton.removeEventListener('click', onPlayClick);
+    statusEl.removeEventListener('pointerdown', stopOverlayPointer);
+    restartButton.removeEventListener('click', onRestartClick);
     if (audio) void audio.close().catch(() => {});
   };
 
   return {
     canvas,
     snapButton,
+    menuEl,
+    playButton,
+    statusEl,
+    restartButton,
     input,
+    isPaused: () => paused,
+    resume,
+    restart,
     stepOnce,
     snap,
     destroy,

@@ -178,6 +178,13 @@ export interface CartridgeMeta {
   version: number;              // Версия бинарной схемы сериализации игры
   resolution: [number, number]; // Целевой размер кадра, рекомендуется [960, 540]
   controlsHint: string;         // Подсказка по управлению (1 строка)
+  tutorial?: string;            // Краткий туториал на английском (строки через \n)
+}
+
+export interface CartridgeStatusOverlay {
+  title: string;                // Заголовок баннера Game Over / Victory
+  subtitle?: string;            // Опциональное пояснение
+  actionLabel?: string;         // Текст кнопки рестарта (по умолчанию "Restart (R)")
 }
 
 export interface InputSnapshot {
@@ -197,6 +204,7 @@ export interface CartridgeGame {
   serializeState(): Uint8Array;
   deserializeState(bytes: Uint8Array): void;
   getDebugOverlayGeometry?(): Float32Array;
+  getStatusOverlay?(): CartridgeStatusOverlay | null;
 }
 ```
 

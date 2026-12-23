@@ -94,6 +94,8 @@ export interface BuildPolyglotOptions {
   engineJs: string;
   /** Сжимать ли состояние через deflate-raw (по умолчанию true). */
   compressState?: boolean;
+  /** Дополнительные биты флагов pnGm (биты 1..7, например PNGM_FLAG_QUICKSAVE). */
+  extraFlags?: number;
   /** Стратегия фильтрации PNG-строк (по умолчанию 'adaptive'). */
   filter?: PngFilterMode;
   /** Максимум итераций флипа LSB синего канала (по умолчанию 32). */
@@ -284,6 +286,7 @@ export async function buildPolyglotCartridge(
     gameId,
     state,
     compress: options.compressState ?? true,
+    extraFlags: options.extraFlags,
   });
   const stateBase64 = bytesToBase64(pnGmPayload);
   const tail = buildPolyglotTail(stateBase64, options.engineJs);

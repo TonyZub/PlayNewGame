@@ -1,0 +1,244 @@
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const REPO_ROOT = process.cwd();
+const DEFAULT_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'dist/cartridges/test.png');
+const MAX_CARTRIDGE_BYTES = 550 * 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const ALLOWED_PROTOCOLS = new Set(['file:', 'blob:', 'data:', 'about:']);
+
+interface PolyglotSession {
+  context: BrowserContext;
+  page: Page;
+  consoleErrors: string[];
+  pageErrors: string[];
+  externalRequests: string[];
+}
+
+function resolveCartridgePaths(): string[] {
+  const fromEnv = process.env['CARTRIDGE_PATHS'] ?? process.env['CARTRIDGE_PATH'];
+  if (!fromEnv || fromEnv.trim().length === 0) {
+    return [DEFAULT_CARTRIDGE_PATH];
+  }
+  return fromEnv
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+    .map((entry) => path.resolve(REPO_ROOT, entry));
+}
+
+function assertPngHeaderAndSize(filePath: string): void {
+  expect(
+    fs.existsSync(filePath),
+    `Картридж не найден: ${filePath}. Сначала соберите его (например: npm run build:cartridge -- test).`,
+  ).toBe(true);
+
+  const stat = fs.statSync(filePath);
+  expect(stat.size, `Пустой файл картриджа: ${filePath}`).toBeGreaterThan(PNG_SIGNATURE.length);
+  expect(
+    stat.size,
+    `Размер ${path.basename(filePath)} (${stat.size} Б) превышает бюджет ${MAX_CARTRIDGE_BYTES} Б (550 КБ).`,
+  ).toBeLessThanOrEqual(MAX_CARTRIDGE_BYTES);
+
+  const header = Buffer.alloc(PNG_SIGNATURE.length);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    fs.readSync(fd, header, 0, PNG_SIGNATURE.length, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  expect(header.equals(PNG_SIGNATURE), `Неверная PNG-сигнатура в ${filePath}`).toBe(true);
+}
+
+function runValidatorGate(filePath: string): void {
+  assertPngHeaderAndSize(filePath);
+
+  const npmExecPath = process.env['npm_execpath'];
+  const result = npmExecPath
+    ? spawnSync(process.execPath, [npmExecPath, 'run', 'validate', '--', filePath], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+      })
+    : spawnSync('npm', ['run', 'validate', '--', filePath], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        shell: process.platform === 'win32',
+      });
+
+  const combinedOutput = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+  expect(
+    result.error,
+    `Не удалось запустить валидатор для ${filePath}: ${result.error?.message ?? ''}`,
+  ).toBeUndefined();
+  expect(
+    result.status,
+    `Валидатор вернул код ${String(result.status)} для ${filePath}:\n${combinedOutput}`,
+  ).toBe(0);
+}
+
+function assertCleanSession(session: PolyglotSession, label: string): void {
+  expect(session.consoleErrors, `${label}: console.error`).toEqual([]);
+  expect(session.pageErrors, `${label}: uncaught pageerror`).toEqual([]);
+  expect(session.externalRequests, `${label}: запрещённые сетевые запросы`).toEqual([]);
+}
+
+async function openPolyglotOffline(
+  browser: Browser,
+  pngPath: string,
+  tmpDir: string,
+  htmlFileName: string,
+): Promise<PolyglotSession> {
+  const htmlPath = path.join(tmpDir, htmlFileName);
+  fs.copyFileSync(pngPath, htmlPath);
+
+  const context = await browser.newContext({
+    offline: true,
+    acceptDownloads: true,
+    viewport: { width: 960, height: 540 },
+  });
+  const page = await context.newPage();
+
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const externalRequests: string[] = [];
+
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      consoleErrors.push(msg.text());
+    }
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+  page.on('request', (req) => {
+    const url = req.url();
+    try {
+      const protocol = new URL(url).protocol;
+      if (!ALLOWED_PROTOCOLS.has(protocol)) {
+        externalRequests.push(url);
+      }
+    } catch {
+      externalRequests.push(url);
+    }
+  });
+
+  await page.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
+  await page.waitForSelector('html[data-png-ready="1"]', { timeout: 10_000 });
+
+  const canvas = page.locator('#png-canvas');
+  await expect(canvas).toBeVisible();
+  const box = await canvas.boundingBox();
+  expect(box, 'У #png-canvas отсутствует геометрия').not.toBeNull();
+  expect(box?.width ?? 0).toBeGreaterThan(0);
+  expect(box?.height ?? 0).toBeGreaterThan(0);
+
+  const canvasMetrics = await page.evaluate(async () => {
+    const el = document.getElementById('png-canvas');
+    const stateEl = document.getElementById('png-state');
+    const engineEl = document.getElementById('png-engine');
+    const snapEl = document.querySelector('#png-snap[data-png-snap]');
+
+    // Пропускаем несколько кадров анимации, чтобы убедиться, что цикл рендера живой.
+    for (let i = 0; i < 6; i += 1) {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+    }
+
+    return {
+      isCanvas: el instanceof HTMLCanvasElement,
+      width: el instanceof HTMLCanvasElement ? el.width : 0,
+      height: el instanceof HTMLCanvasElement ? el.height : 0,
+      hasStateScript: Boolean(stateEl?.textContent && stateEl.textContent.trim().length > 0),
+      hasEngineScript: Boolean(engineEl?.textContent && engineEl.textContent.trim().length > 0),
+      hasSnapButton: Boolean(snapEl),
+      hasCleanedPngGarbage: !document.body.innerText.includes('IHDR'),
+    };
+  });
+
+  expect(canvasMetrics.isCanvas).toBe(true);
+  expect(canvasMetrics.width).toBeGreaterThan(0);
+  expect(canvasMetrics.height).toBeGreaterThan(0);
+  expect(canvasMetrics.hasStateScript).toBe(true);
+  expect(canvasMetrics.hasEngineScript).toBe(true);
+  expect(canvasMetrics.hasSnapButton).toBe(true);
+  expect(canvasMetrics.hasCleanedPngGarbage).toBe(true);
+
+  const session: PolyglotSession = {
+    context,
+    page,
+    consoleErrors,
+    pageErrors,
+    externalRequests,
+  };
+  assertCleanSession(session, htmlFileName);
+  return session;
+}
+
+for (const cartridgePath of resolveCartridgePaths()) {
+  const cartridgeName = path.basename(cartridgePath);
+
+  test.describe(`Polyglot & Quine gate: ${cartridgeName}`, () => {
+    let tmpDir = '';
+
+    test.beforeEach(() => {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'playnewgame-e2e-'));
+    });
+
+    test.afterEach(() => {
+      if (tmpDir && fs.existsSync(tmpDir)) {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    test('offline file:// launch, F9 Snap Quine, validate test2.png, and reload test2.html', async ({
+      browser,
+    }) => {
+      // 1. Валидация исходного картриджа (PNG/CRC32/IHDR↔IDAT/pnGm/хвост/≤550 КБ).
+      runValidatorGate(cartridgePath);
+
+      // 2. Копия .png → .html, офлайн-открытие по file://, проверка живого canvas и 0 ошибок.
+      const gen1 = await openPolyglotOffline(browser, cartridgePath, tmpDir, 'cartridge.html');
+      const snapPath = path.join(tmpDir, 'test2.png');
+
+      try {
+        // 3. Триггер Quine Snap по F9 и перехват скачивания нового .png.
+        const [download] = await Promise.all([
+          gen1.page.waitForEvent('download'),
+          gen1.page.keyboard.press('F9'),
+        ]);
+        expect(download.suggestedFilename()).toMatch(/\.png$/i);
+        await download.saveAs(snapPath);
+        assertCleanSession(gen1, 'cartridge.html (after F9 Snap)');
+      } finally {
+        await gen1.context.close();
+      }
+
+      // 4. Полная валидация скачанного test2.png тем же валидатором.
+      runValidatorGate(snapPath);
+
+      // 5. Повторное офлайн-открытие test2.png как test2.html по file:// и проверка кнопки #png-snap.
+      const gen2 = await openPolyglotOffline(browser, snapPath, tmpDir, 'test2.html');
+      const snap3Path = path.join(tmpDir, 'test3.png');
+
+      try {
+        const [download3] = await Promise.all([
+          gen2.page.waitForEvent('download'),
+          gen2.page.locator('#png-snap[data-png-snap]').click(),
+        ]);
+        expect(download3.suggestedFilename()).toMatch(/\.png$/i);
+        await download3.saveAs(snap3Path);
+        assertCleanSession(gen2, 'test2.html (after #png-snap click)');
+      } finally {
+        await gen2.context.close();
+      }
+
+      // 6. Контроль валидности файла третьего поколения (кнопка #png-snap).
+      runValidatorGate(snap3Path);
+    });
+  });
+}

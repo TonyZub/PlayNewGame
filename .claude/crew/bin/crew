@@ -1,0 +1,1563 @@
+#!/usr/bin/env python3
+"""crew — запуск сессий-ролей Claude Code и работа команды (usage: `crew --help`)."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import board  # noqa: E402
+import bus  # noqa: E402
+import configcheck  # noqa: E402
+import migrations  # noqa: E402
+import secrets_scan  # noqa: E402,F401
+import crewlib  # noqa: E402
+from messages import t as _t  # noqa: E402
+
+MUXES = ("tmux", "psmux", "wt", "none")
+POST_MATCHER = "Bash|Read|Grep|mcp__.*"  # инструменты, вывод которых может принести логин:пароль в URL
+LANG: str | None = None  # язык проекта (roles.json "lang"), ставит main
+NAMES: tuple[str, ...] = ("crew",)  # имена команды: crew и roles.json "command", ставит main
+DEFAULTS: dict = {}  # общие плейсхолдеры текстов (lead — кто снимает любую бронь), ставит main
+
+
+def _m(key: str, **kw) -> str:
+    base = {"cmd": "crew", "guide": _t("guide.default", LANG), "lead": _t("who.or_user", LANG, roles="`manager`")}
+    return _t(key, LANG, **{**base, **DEFAULTS, **kw})
+
+
+def hook_matcher(cfg: dict) -> str:
+    """Инструменты для PreToolUse: файлы всегда; оболочка и MCP редакторов — если редакторы есть."""
+    editors = cfg.get("editors") or {}
+    parts = ["Edit", "Write", "NotebookEdit"]
+    if editors:
+        parts += ["Bash", "PowerShell"] + [f"mcp__{s['mcp_prefix']}__.*" for s in editors.values()]
+    return "|".join(parts)
+
+
+def session_name(cfg: dict) -> str:
+    return str(cfg.get("session") or "crew")
+
+
+
+def _agents_is_agy_bridge(root: Path) -> bool:
+    """AGENTS.md — только тонкий мост `@[CLAUDE.md](CLAUDE.md)` для Antigravity (Codex директиву `@[...]` не раскрывает)."""
+    p = root / "AGENTS.md"
+    if not p.is_file():
+        return False
+    lines = [ln.strip() for ln in p.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+    return lines == ["@[CLAUDE.md](CLAUDE.md)"]
+
+
+def role_prompt(role: str, cfg: dict, root: Path, cli: str = "claude") -> str:
+    parts = [_t("crew.role_head", cfg.get("lang"), role=role, project=cfg.get("project") or root.name)]
+    if cli == "codex" and (root / "CLAUDE.md").is_file() and _agents_is_agy_bridge(root):
+        parts.append((root / "CLAUDE.md").read_text(encoding="utf-8"))
+    parts += [(root / p).read_text(encoding="utf-8") for p in cfg["roles"][role]["prompt"]]
+    if cli in ("agy", "codex"):
+        cmd = crewlib.command_name(cfg)
+        label = "Antigravity" if cli == "agy" else "Codex"
+        if cfg.get("lang") == "ru":
+            parts.append(
+                f"## Связь между ролями ({label} / гибрид)\n"
+                f"- Кто запущен: инструмент MCP `list_roles` или `{cmd} agents`.\n"
+                f"- Написать роли: инструмент MCP `send_message` или `{cmd} send <роль> \"<текст>\"`.\n"
+                f"- Прочитать очередь: `read_inbox` или `{cmd} inbox` (хуки доставляют сообщения и автоматически).\n"
+                f"- Когда ждёшь ответ или новую задачу в простое: запусти `{cmd} wait` "
+                f"(или проверяй `{cmd} inbox`) — при поступлении сообщения оно придёт сразу."
+            )
+        else:
+            parts.append(
+                f"## Inter-role messaging ({label} / hybrid)\n"
+                f"- Who is running: MCP tool `list_roles` or `{cmd} agents`.\n"
+                f"- Message a role: MCP tool `send_message` or `{cmd} send <role> \"<text>\"`.\n"
+                f"- Read queue: `read_inbox` or `{cmd} inbox` (hooks also deliver messages automatically).\n"
+                f"- While idle waiting for a reply or task: run `{cmd} wait` "
+                f"(or check `{cmd} inbox`) to receive incoming messages."
+            )
+    return "\n\n".join(parts)
+
+
+def _retry(fn, attempts: int = 20):
+    """Windows: пока другой процесс держит файл открытым, replace/unlink дают PermissionError — повторить."""
+    for k in range(attempts):
+        try:
+            return fn()
+        except PermissionError:
+            if k == attempts - 1:
+                raise
+            time.sleep(0.05)
+
+
+def _write_text(path: Path, text: str) -> Path:
+    """Атомарная запись (tmp + replace): crew up стартует роли параллельно, читатель не увидит пустой файл."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    _retry(lambda: os.replace(tmp, path))
+    return path
+
+
+def _write_json(path: Path, data) -> Path:
+    return _write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+# --- проверка local.json ---------------------------------------------------------------------
+
+def local_problems(local: dict, cfg: dict, role: str | None = None) -> list[str]:
+    """Что не так с local.json (с номером шага онбординга). role — ещё и MCP, нужные этой роли."""
+    problems = []
+    py = local.get("python")
+    if not isinstance(py, str) or not py:
+        problems.append(_m("local.no_python"))
+    mux = local.get("mux", "none")
+    if mux not in MUXES:
+        problems.append(_m("local.bad_mux", mux=repr(mux)))
+    if not isinstance(local.get("mcp", {}), dict):
+        problems.append(_m("local.bad_mcp"))
+    roles = local.get("roles", [])
+    if not isinstance(roles, list) or not all(isinstance(r, str) for r in roles):
+        problems.append(_m("local.bad_roles"))
+    if not isinstance(local.get("path_map", {}), dict):
+        problems.append(_m("local.bad_path_map"))
+    if "cli" in local and local["cli"] not in crewlib.CLIS:
+        problems.append(_m("local.bad_cli", cli=repr(local["cli"])))
+    if role and not problems:
+        problems += missing_mcp(role, cfg, local)
+    return problems
+
+
+def missing_mcp(role: str, cfg: dict, local: dict) -> list[str]:
+    mcp = local.get("mcp") or {}
+    return [_m("local.missing_mcp", role=role, server=srv)
+            for srv in cfg["roles"][role]["mcp"] if not isinstance(mcp.get(srv), dict)]
+
+
+def load_local(root: Path, cli: str | None = None) -> tuple[dict | None, int]:
+    """local.json (и local.agy.json при cli='agy') или (None, код выхода) с сообщением в stderr."""
+    local, err = crewlib.read_local(root, cli)
+    if err:
+        print(_m("local.broken", error=err), file=sys.stderr)
+        return None, 2
+    if local is None:
+        print(_m("local.missing"), file=sys.stderr)
+        return None, 2
+    return local, 0
+
+
+def _fail(problems: list[str]) -> int:
+    print(_m("local.incomplete") + "\n" + "\n".join(f"  - {p}" for p in problems), file=sys.stderr)
+    return 2
+
+
+# --- файлы и окружение сессии ----------------------------------------------------------------
+
+def rule_root(root: str) -> str:
+    """Корень проекта в виде абсолютного пути правил Claude Code: `//c/Projects/...` (C:\\… и /c/… одинаково)."""
+    p = root.replace("\\", "/")
+    if re.match(r"^[A-Za-z]:/", p):
+        p = "/" + p[0].lower() + p[2:]
+    return "/" + p.rstrip("/")
+
+
+def session_files(role: str, cfg: dict, local: dict, root: Path) -> tuple[Path, list[Path]]:
+    """Машинные файлы сессии роли в state/gen/: настройки с хуком (Python этой машины, exec-форма)
+    и MCP-конфиги роли из local.json. Возвращает (путь к настройкам, пути MCP-конфигов)."""
+    gen = root / ".claude/crew/state/gen"
+    def hook(script):
+        return {"type": "command", "command": local["python"], "args": [f"${{CLAUDE_PROJECT_DIR}}/.claude/crew/hooks/{script}"]}
+    deny = sorted(t for t, allowed in cfg.get("deny_tools", {}).items() if role not in allowed)
+    private = cfg.get("private_read", {})
+    if role not in private.get("readers", []):  # закрытые папки: читают только перечисленные роли
+        deny += [f"Read({rule_root(str(root))}/{p}/**)" for p in private.get("paths", [])]
+    extra = cfg.get("hook_tools") or {}  # инструменты проекта: хук crew о них не судит, только зовёт правило
+    pre = "|".join([hook_matcher(cfg), *extra.get("pre", [])])
+    post = "|".join([POST_MATCHER, *extra.get("post", [])])
+    data = {"permissions": {"deny": deny},
+            "hooks": {"PreToolUse": [{"matcher": pre, "hooks": [hook("pretool.py")]}],
+                      "PostToolUse": [{"matcher": post, "hooks": [hook("posttool.py")]}]}}
+    if "auto_memory" not in crewlib.powers(role, cfg):  # автопамять одна на репозиторий и грузится всем ролям; пишет одна роль
+        data["autoMemoryEnabled"] = False
+    settings = _write_json(gen / f"settings-{role}.json", data)
+    mcps = [_write_json(gen / f"mcp-{role}-{srv}.json", {"mcpServers": {srv: local["mcp"][srv]}})
+            for srv in cfg["roles"][role]["mcp"]]
+    return settings, mcps
+
+
+def prompt_file(role: str, cfg: dict, root: Path, cli: str = "claude") -> Path:
+    # промпт файлом: на Windows claude.cmd гонит аргументы через cmd.exe (кавычки, %, лимит 8191)
+    suffix = f".{cli}.md" if cli != crewlib.DEFAULT_CLI else ".md"
+    return _write_text(root / ".claude/crew/state/gen" / f"prompt-{role}{suffix}", role_prompt(role, cfg, root, cli))
+
+
+def launch_options(role: str, cfg: dict) -> list[str]:
+    """--model / --effort роли из roles.json; поля нет — флага нет (уровень из общих настроек Claude)."""
+    spec = cfg["roles"][role]
+    return [x for flag, key in (("--model", "model"), ("--effort", "effort")) if spec.get(key) for x in (flag, spec[key])]
+
+
+def _agy_deny_rule(tool: str) -> str:
+    """mcp__srv__tool → mcp(srv/tool) для permissions.deny Antigravity."""
+    m = re.match(r"^mcp__([^_]+(?:_[^_]+)*)__(.+)$", tool)
+    return f"mcp({m.group(1)}/{m.group(2)})" if m else tool
+
+
+def _agy_mcp_entry(spec: dict) -> dict:
+    """Запись MCP из local.json (формат Claude Code) → формат mcp_config.json Antigravity."""
+    if isinstance(spec.get("url"), str):
+        out = {"url": spec["url"]}
+        if isinstance(spec.get("headers"), dict):
+            out["headers"] = spec["headers"]
+        return out
+    return {k: v for k, v in spec.items() if k != "type"}
+
+
+def _hook_cmd(python_bin: str, script: Path, platform: str = os.name) -> str:
+    if platform == "nt":
+        return subprocess.list2cmdline([python_bin, str(script)])
+    import shlex
+    return shlex.join([python_bin, str(script)])
+
+
+def sync_agy_workspace(cfg: dict, local: dict, root: Path, platform: str = os.name) -> tuple[Path, Path]:
+    """Обновить секцию `ai-crew` в `.agents/hooks.json` и серверы в `.agents/mcp_config.json`, не трогая чужие записи."""
+    agents_dir = root / ".agents"
+    hooks_path = agents_dir / "hooks.json"
+    try:
+        existing_hooks = json.loads(hooks_path.read_text(encoding="utf-8")) if hooks_path.is_file() else {}
+        if not isinstance(existing_hooks, dict):
+            existing_hooks = {}
+    except (OSError, ValueError):
+        existing_hooks = {}
+    py = local["python"]
+    pre_cmd = _hook_cmd(py, root / ".claude/crew/hooks/pretool.py", platform)
+    ses_cmd = _hook_cmd(py, root / ".claude/crew/hooks/agy_session.py", platform)
+    existing_hooks["ai-crew"] = {
+        "SessionStart": [{"type": "command", "command": ses_cmd}],
+        "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": pre_cmd}]}],
+        "PreInvocation": [{"type": "command", "command": ses_cmd}],
+        "Stop": [{"type": "command", "command": ses_cmd}],
+    }
+    _write_if_changed(hooks_path, json.dumps(existing_hooks, ensure_ascii=False, indent=2) + "\n")
+
+    mcp_path = agents_dir / "mcp_config.json"
+    try:
+        existing_mcp = json.loads(mcp_path.read_text(encoding="utf-8")) if mcp_path.is_file() else {}
+        if not isinstance(existing_mcp, dict):
+            existing_mcp = {}
+    except (OSError, ValueError):
+        existing_mcp = {}
+    servers = dict(existing_mcp.get("mcpServers") or {}) if isinstance(existing_mcp.get("mcpServers"), dict) else {}
+    servers["crew-bus"] = {"command": py, "args": [str(root / ".claude/crew/bin/crew-mcp")]}
+    for name, spec in (local.get("mcp") or {}).items():
+        if isinstance(spec, dict):
+            servers[name] = _agy_mcp_entry(spec)
+    existing_mcp["mcpServers"] = servers
+    _write_if_changed(mcp_path, json.dumps(existing_mcp, ensure_ascii=False, indent=2) + "\n")
+    return hooks_path, mcp_path
+
+
+def agy_session_files(role: str, cfg: dict, local: dict, root: Path) -> Path:
+    """Файлы сессии роли для Antigravity: `state/gen/settings-<role>.agy.json`, `prompt-<role>.md`, `.agents/`."""
+    gen = root / ".claude/crew/state/gen"
+    deny = sorted(_agy_deny_rule(t) for t, allowed in (cfg.get("deny_tools") or {}).items() if role not in allowed)
+    private = cfg.get("private_read") or {}
+    if role not in private.get("readers", []):
+        for p in private.get("paths", []):
+            raw_p = (root / p).as_posix()
+            real_p = Path(os.path.realpath(root / p)).as_posix()
+            for cand in dict.fromkeys((raw_p, real_p)):
+                deny.append(f"read_file({cand})")
+    role_mcps = set(cfg["roles"][role].get("mcp") or [])
+    for srv in sorted(local.get("mcp") or {}):
+        if srv not in role_mcps and srv != "crew-bus":
+            deny.append(f"mcp({srv}/*)")
+    data = {"permissions": {"deny": deny}} if deny else {}
+    settings = _write_json(gen / f"settings-{role}.agy.json", data)
+    prompt_file(role, cfg, root, cli="agy")
+    sync_agy_workspace(cfg, local, root)
+    return settings
+
+
+def build_agy_argv(role: str, cfg: dict, root: Path, conv_id: str | None, local: dict) -> list[str]:
+    settings = agy_session_files(role, cfg, local, root)
+    argv = ["agy", "--dangerously-skip-permissions", "--settings", str(settings), *launch_options(role, cfg)]
+    if conv_id:
+        argv += ["--resume", conv_id]
+    return argv
+
+
+_TOML_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+_CODEX_MARK_START = "# --- ai-crew start ---"
+_CODEX_MARK_END = "# --- ai-crew end ---"
+
+
+def _toml_key(name: str) -> str:
+    return name if _TOML_BARE_KEY.match(name) else json.dumps(name, ensure_ascii=False)
+
+
+def _toml_val(val) -> str:
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, (int, float)):
+        return str(val)
+    if isinstance(val, str):
+        return json.dumps(val, ensure_ascii=False)
+    if isinstance(val, list):
+        return "[" + ", ".join(_toml_val(x) for x in val) + "]"
+    return json.dumps(str(val), ensure_ascii=False)
+
+
+def _codex_mcp_toml(name: str, spec: dict) -> list[str]:
+    key = _toml_key(name)
+    lines = [f"[mcp_servers.{key}]"]
+    if isinstance(spec.get("url"), str):
+        lines.append(f"url = {_toml_val(spec['url'])}")
+        if isinstance(spec.get("headers"), dict) and spec["headers"]:
+            lines.append(f"[mcp_servers.{key}.http_headers]")
+            for hk, hv in sorted(spec["headers"].items()):
+                lines.append(f"{_toml_key(hk)} = {_toml_val(str(hv))}")
+    else:
+        for field in ("command", "args"):
+            if field in spec:
+                lines.append(f"{field} = {_toml_val(spec[field])}")
+        if isinstance(spec.get("env"), dict) and spec["env"]:
+            lines.append(f"[mcp_servers.{key}.env]")
+            for ek, ev in sorted(spec["env"].items()):
+                lines.append(f"{_toml_key(ek)} = {_toml_val(str(ev))}")
+    return lines
+
+
+def sync_codex_workspace(cfg: dict, local: dict, root: Path, platform: str = os.name) -> tuple[Path, Path]:
+    """Обновить записи ai-crew в `.codex/hooks.json` и блок `# --- ai-crew ---` в `.codex/config.toml`."""
+    codex_dir = root / ".codex"
+    hooks_path = codex_dir / "hooks.json"
+    try:
+        existing = json.loads(hooks_path.read_text(encoding="utf-8")) if hooks_path.is_file() else {}
+        if not isinstance(existing, dict):
+            existing = {}
+    except (OSError, ValueError):
+        existing = {}
+    hmap = dict(existing.get("hooks") or {}) if isinstance(existing.get("hooks"), dict) else {}
+    py = local["python"]
+    pre_cmd = _hook_cmd(py, root / ".claude/crew/hooks/pretool.py", platform)
+    post_cmd = _hook_cmd(py, root / ".claude/crew/hooks/posttool.py", platform)
+    ses_cmd = _hook_cmd(py, root / ".claude/crew/hooks/codex_session.py", platform)
+
+    def _is_crew_group(grp) -> bool:
+        if not isinstance(grp, dict):
+            return False
+        return any(isinstance(h, dict) and ".claude/crew/hooks/" in str(h.get("command") or "").replace("\\", "/")
+                   for h in (grp.get("hooks") or []))
+
+    desired = {
+        "SessionStart": {"matcher": "", "hooks": [{"type": "command", "command": ses_cmd}]},
+        "PreToolUse": {"matcher": ".*", "hooks": [{"type": "command", "command": pre_cmd}]},
+        "PostToolUse": {"matcher": "Bash|shell|shell_command|exec_command|mcp__.*",
+                        "hooks": [{"type": "command", "command": post_cmd}]},
+        "Stop": {"hooks": [{"type": "command", "command": ses_cmd}]},
+    }
+    for event, crew_grp in desired.items():
+        prev = hmap.get(event) if isinstance(hmap.get(event), list) else []
+        hmap[event] = [g for g in prev if not _is_crew_group(g)] + [crew_grp]
+    existing["hooks"] = hmap
+    _write_if_changed(hooks_path, json.dumps(existing, ensure_ascii=False, indent=2) + "\n")
+
+    cfg_path = codex_dir / "config.toml"
+    old_toml = cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else ""
+    block_lines = [
+        _CODEX_MARK_START,
+        'project_doc_fallback_filenames = ["CLAUDE.md"]',
+        "",
+        "[features]",
+        "hooks = true",
+        "",
+        *_codex_mcp_toml("crew-bus", {"command": py, "args": [str(root / ".claude/crew/bin/crew-mcp")]}),
+    ]
+    for name, spec in sorted((local.get("mcp") or {}).items()):
+        if isinstance(spec, dict):
+            block_lines += ["", *_codex_mcp_toml(name, spec)]
+    block_lines.append(_CODEX_MARK_END)
+    block = "\n".join(block_lines) + "\n"
+    if _CODEX_MARK_START in old_toml and _CODEX_MARK_END in old_toml:
+        a = old_toml.index(_CODEX_MARK_START)
+        b = old_toml.index(_CODEX_MARK_END) + len(_CODEX_MARK_END)
+        if b < len(old_toml) and old_toml[b:b + 1] == "\n":
+            b += 1
+        new_toml = old_toml[:a] + block + old_toml[b:]
+    else:
+        sep = "\n" if old_toml and not old_toml.endswith("\n") else ""
+        pad = "\n" if old_toml.strip() else ""
+        new_toml = old_toml + sep + pad + block
+    _write_if_changed(cfg_path, new_toml)
+    return hooks_path, cfg_path
+
+
+def codex_session_files(role: str, cfg: dict, local: dict, root: Path) -> tuple[Path, Path]:
+    """Файлы сессии роли для Codex: `state/gen/prompt-<role>.codex.md`, `.codex/hooks.json`, `.codex/config.toml`."""
+    prompt_file(role, cfg, root, cli="codex")
+    return sync_codex_workspace(cfg, local, root)
+
+
+def build_codex_argv(role: str, cfg: dict, root: Path, session_id: str | None, local: dict) -> list[str]:
+    codex_session_files(role, cfg, local, root)
+    argv = ["codex", "--dangerously-bypass-approvals-and-sandbox", "-C", str(root)]
+    spec = cfg["roles"][role]
+    if spec.get("model"):
+        argv += ["--model", spec["model"]]
+    if spec.get("effort"):
+        argv += ["-c", f"model_reasoning_effort={json.dumps(spec['effort'])}"]
+    role_mcps = set(spec.get("mcp") or [])
+    for srv in sorted(local.get("mcp") or {}):
+        if srv not in role_mcps and srv != "crew-bus":
+            argv += ["-c", f"mcp_servers.{_toml_key(srv)}.enabled=false"]
+    disabled_by_srv: dict[str, list[str]] = {}
+    for tool, allowed in sorted((cfg.get("deny_tools") or {}).items()):
+        if role not in allowed:
+            m = re.match(r"^mcp__([^_]+(?:_[^_]+)*)__(.+)$", tool)
+            if m and m.group(1) in role_mcps:
+                disabled_by_srv.setdefault(m.group(1), []).append(m.group(2))
+    for srv, tools in sorted(disabled_by_srv.items()):
+        argv += ["-c", f"mcp_servers.{_toml_key(srv)}.disabled_tools={json.dumps(tools)}"]
+    if session_id:
+        argv += ["resume", session_id]
+    return argv
+
+
+def build_argv(role: str, cfg: dict, root: Path, session_id: str, resume: bool, local: dict) -> list[str]:
+    settings, mcps = session_files(role, cfg, local, root)
+    argv = ["claude", "--name", role, "--dangerously-skip-permissions", "--strict-mcp-config",
+            "--system-prompt-snapshot", "off", "--append-system-prompt-file", str(prompt_file(role, cfg, root, cli="claude")),
+            "--settings", str(settings), *launch_options(role, cfg)]  # и при --resume: уровень — текущий из roles.json
+    for m in mcps:
+        argv += ["--mcp-config", str(m)]  # флаг вариадический: после него всегда идёт следующий флаг
+    argv += ["--resume" if resume else "--session-id", session_id]
+    return argv
+
+
+def _write_if_changed(path: Path, text: str, mode: int | None = None) -> None:
+    try:
+        if path.read_bytes() == text.encode("utf-8"):  # байты: у .cmd переводы строк \r\n
+            return  # crew up стартует роли разом: без нужды общий файл не перезаписывать
+    except OSError:
+        pass
+    _write_text(path, text)
+    if mode is not None:
+        path.chmod(mode)
+
+
+def role_shims(local: dict, root: Path, cfg: dict, platform: str = os.name) -> Path:
+    """Каталог `state/gen/bin` — первым в PATH ролей: sh-обёртки `crew` и команды проекта (`command`), которые
+    вызывают Python этой машины явно (в Git Bash на Windows `crew` с shebang python3 не запустится: у python.org
+    нет python3.exe); на Windows ещё `crew.cmd` и `<command>.cmd` для PowerShell (иначе `state/gen/bin/crew`
+    перекрывает `bin/crew.cmd`)."""
+    import shlex
+    py = local["python"].replace("\\", "/")
+    crew = str(root / ".claude/crew/bin/crew").replace("\\", "/")
+    d = root / ".claude/crew/state/gen/bin"
+    sh = f'#!/bin/sh\nexec {shlex.quote(py)} {shlex.quote(crew)} "$@"\n'
+    name = crewlib.command_name(cfg)
+    for n in dict.fromkeys(("crew", name)):
+        _write_if_changed(d / n, sh, 0o755)
+        if platform == "nt":
+            # без абсолютных путей: cmd.exe читает .cmd в OEM-кодировке, кириллица в пути сломалась бы
+            _write_if_changed(d / f"{n}.cmd", '@call "%~dp0..\\..\\..\\bin\\crew.cmd" %*\r\n')
+    return d
+
+
+# Служебные переменные сессии, из которой запустили crew (например, crew up из сессии harness): роль — отдельная
+# сессия, а не дочерняя; с ними она пыталась бы говорить от чужого имени.
+PARENT_SESSION_VARS = {"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_MESSAGING_SOCKET",
+                       "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_ENTRYPOINT",
+                       "CLAUDE_CODE_EXECPATH", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT",
+                       "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_CONVERSATION_ID",
+                       "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+                       "ANTIGRAVITY_AGENT", "ANTIGRAVITY_TRAJECTORY_ID", "ANTIGRAVITY_PROJECT_ID",
+                       "ANTIGRAVITY_SOURCE_METADATA", "ANTIGRAVITY_AGENTAPI_EXE",
+                       "CODEX_SESSION_ID", "CODEX_THREAD_ID",
+                       "CREW_ROLE", "CREW_ROLE_CLI", "CREW_CLI"}
+
+
+def launch_env(role: str, root: Path, local: dict, platform: str = os.name, cfg: dict | None = None,
+               cli: str = "claude") -> dict:
+    cfg = cfg if cfg is not None else crewlib.load_config(root, cli)
+    dirs = [str(role_shims(local, root, cfg, platform)), str(Path(__file__).resolve().parent)]
+    sep = ";" if platform == "nt" else ":"
+    # PYTHONUTF8: вывод crew в Bash-инструменте ролей идёт через pipe — без него на Windows он в ANSI
+    env = {k: v for k, v in os.environ.items() if k not in PARENT_SESSION_VARS}
+    return dict(env, CREW_ROLE=role, CREW_ROLE_CLI=cli, PYTHONUTF8="1", PATH=sep.join([*dirs, os.environ.get("PATH", "")]))
+
+
+# --- учёт запущенных ролей -------------------------------------------------------------------
+
+def _win_signatures(k32) -> None:
+    import ctypes
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+    k32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+    k32.GetProcessTimes.argtypes = (ctypes.c_void_p, *[ctypes.POINTER(ctypes.c_ulonglong)] * 4)
+    k32.CloseHandle.argtypes = (ctypes.c_void_p,)
+
+
+def _win_pid_alive(pid: int, started_before: float | None, k32, get_last_error) -> bool:
+    """Жив ли процесс; started_before — mtime pid-файла: процесс, созданный позже, — чужой (pid переиспользован)."""
+    import ctypes
+    handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return get_last_error() == 5  # ERROR_ACCESS_DENIED: процесс есть, но чужой
+    try:
+        code = ctypes.c_ulong()
+        if not k32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
+            return False
+        if started_before is None:
+            return True
+        created, ex, kt, ut = (ctypes.c_ulonglong() for _ in range(4))
+        if not k32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(ex), ctypes.byref(kt), ctypes.byref(ut)):
+            return True
+        created_unix = (created.value - 116444736000000000) / 10_000_000  # FILETIME → Unix
+        return created_unix <= started_before + 2
+    finally:
+        k32.CloseHandle(handle)
+
+
+def pid_alive(pid: int, platform: str = os.name, started_before: float | None = None) -> bool:
+    if platform == "nt":
+        # os.kill(pid, 0) на Windows посылает CTRL_C_EVENT — только через WinAPI
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        _win_signatures(k32)
+        return _win_pid_alive(pid, started_before, k32, ctypes.get_last_error)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _proc_role(pid: int) -> str | None:
+    """Linux: CREW_ROLE из окружения процесса (pid после пересоздания контейнера мог достаться чужому)."""
+    try:
+        for item in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+            if item.startswith(b"CREW_ROLE="):
+                return item[len(b"CREW_ROLE="):].decode()
+    except OSError:
+        pass
+    return None
+
+
+def _proc_args(pid: int) -> list[str]:
+    try:
+        return [a.decode(errors="ignore") for a in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")]
+    except OSError:
+        return []
+
+
+def _linux_is_role(pid: int, role: str, names: tuple[str, ...] = ("crew",)) -> bool:
+    if _proc_role(pid) == role:
+        return True
+    # crew между write_pid и exec: CREW_ROLE в environ процесса ещё нет, но в аргументах — crew <роль> (или команда проекта)
+    args = _proc_args(pid)
+    return role in args and any(os.path.basename(a) in names for a in args)
+
+
+def _start_time(pid: int) -> str | None:
+    """Linux: время старта процесса (поле 22 /proc/<pid>/stat) — отличает процесс от другого с тем же pid
+    (после пересоздания контейнера номера повторяются, главный процесс — всегда 1)."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return stat[stat.rindex(")") + 2:].split()[19]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def write_pid(role: str, pid: int, root: Path, adopted: bool = False, cli: str = "claude") -> None:
+    line = f"{pid} {_start_time(pid) or '-'} {cli}" + (" adopted" if adopted else "")
+    _write_text(root / ".claude/crew/state" / f"{role}.pid", line + "\n")
+
+
+def running_roles(root: Path) -> set[str]:
+    return set(running_role_pids(root))
+
+
+def running_role_info(root: Path) -> dict[str, tuple[int, str]]:
+    """Роль → (pid, cli) по живым pid-файлам `.claude/crew/state/<роль>.pid` («pid время-старта [cli] [adopted]»);
+    файлы мёртвых и подменённых процессов удаляются. adopted — сессия, запущенная не через crew и
+    зарегистрированная `crew adopt` (например harness как главный процесс контейнера)."""
+    roles: dict[str, tuple[int, str]] = {}
+    linux = Path("/proc/self").exists()
+    for pid_file in (root / ".claude/crew/state").glob("*.pid"):
+        role = pid_file.stem
+        try:
+            parts = pid_file.read_text().split()
+            pid, mtime = int(parts[0]), pid_file.stat().st_mtime
+        except (OSError, ValueError, IndexError):
+            parts, pid, mtime = [], 0, None
+        start = parts[1] if len(parts) > 1 and parts[1] != "-" else None
+        cli = next((p for p in parts[2:] if p in crewlib.CLIS), "claude")
+        if pid <= 0 or not pid_alive(pid, started_before=mtime) or (linux and start and _start_time(pid) != start):
+            _retry(lambda: pid_file.unlink(missing_ok=True))
+        elif not linux or "adopted" in parts or _linux_is_role(pid, role, NAMES):
+            roles[role] = (pid, cli)
+        # жив, но это чужой процесс (pid переиспользован) — роль не запущена; файл перезапишет следующий запуск
+    return roles
+
+
+def running_role_pids(root: Path) -> dict[str, int]:
+    return {role: pid for role, (pid, _) in running_role_info(root).items()}
+
+
+def agy_data_dir() -> Path:
+    return Path(os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or Path.home() / ".gemini/antigravity-cli")
+
+
+def _agy_conv_exists(conv_id: str) -> bool:
+    d = agy_data_dir()
+    return (d / "conversations" / f"{conv_id}.db").is_file() or (d / "brain" / conv_id).is_dir()
+
+
+def pick_agy_session(role: str, new: bool, root: Path) -> str | None:
+    """conversationId для `agy --resume` или None для новой сессии (`SessionStart` сохранит новый id)."""
+    state = root / ".claude/crew/state" / f"{role}.agy.session"
+    sha = root / ".claude/crew/state" / f"{role}.agy.prompt.sha"
+    if new:
+        _retry(lambda: state.unlink(missing_ok=True))
+        _retry(lambda: sha.unlink(missing_ok=True))
+        return None
+    sid = state.read_text(encoding="utf-8").strip() if state.exists() else ""
+    return sid if sid and _agy_conv_exists(sid) else None
+
+
+def codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def _codex_session_exists(session_id: str) -> bool:
+    sessions = codex_home() / "sessions"
+    if not sessions.is_dir():
+        return False
+    return any(sessions.rglob(f"*{session_id}*.jsonl"))
+
+
+def pick_codex_session(role: str, new: bool, root: Path) -> str | None:
+    """session_id для `codex resume <id>` или None для новой сессии (`SessionStart` сохранит новый id)."""
+    state = root / ".claude/crew/state" / f"{role}.codex.session"
+    if new:
+        _retry(lambda: state.unlink(missing_ok=True))
+        return None
+    sid = state.read_text(encoding="utf-8").strip() if state.exists() else ""
+    return sid if sid and _codex_session_exists(sid) else None
+
+
+def project_slug(root: str) -> str:
+    """Имя папки проекта в ~/.claude/projects: всё, кроме латиницы и цифр, — дефис (C:\\X → C--X)."""
+    return re.sub(r"[^A-Za-z0-9]", "-", root)
+
+
+def claude_config_dir() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def _transcript(root: Path, session_id: str) -> Path:
+    return claude_config_dir() / "projects" / project_slug(str(root)) / f"{session_id}.jsonl"
+
+
+def pick_session(role: str, new: bool, root: Path) -> tuple[str, bool]:
+    """(id сессии, продолжать ли её). Продолжаем, если есть сохранённый id и его транскрипт."""
+    state = root / ".claude/crew/state" / f"{role}.session"
+    sid = state.read_text().strip() if state.exists() else ""
+    if sid and not new and _transcript(root, sid).exists():
+        return sid, True
+    sid = str(uuid.uuid4())
+    _write_text(state, sid + "\n")
+    return sid, False
+
+
+# --- crew up -----------------------------------------------------------------------------------
+
+def up_commands(roles: list[str], mux: str, crew_cmd: list[str], running: set[str], session_exists: bool,
+                session: str = "crew") -> list[list[str]]:
+    """Команды мультиплексора, чтобы поднять роли, которые ещё не запущены (по окну или вкладке на роль)."""
+    import shlex
+    todo = [r for r in roles if r not in running]
+    if mux == "wt":
+        return [["wt", "-w", session, "new-tab", "--title", r, *crew_cmd, r] for r in todo]
+    if mux not in ("tmux", "psmux"):
+        return []
+    cmds = []
+    for r in todo:
+        if mux == "tmux":  # POSIX: после выхода Claude окно остаётся с оболочкой, чтобы перезапустить роль
+            command = [shlex.join([*crew_cmd, r]) + '; exec "${SHELL:-sh}"']
+        else:  # psmux: аргументы после -- исполняются напрямую, пробелы в путях безопасны
+            command = ["--", *crew_cmd, r]
+        if session_exists:
+            cmds.append([mux, "new-window", "-d", "-t", f"{session}:", "-n", r, *command])
+        else:
+            cmds.append([mux, "new-session", "-d", "-s", session, "-n", r, *command])
+            session_exists = True
+    if cmds:
+        cmds += [[mux, "set", "-g", "mouse", "on"], [mux, "set", "-g", "focus-events", "on"]]
+    return cmds
+
+
+def cmd_up(names: list[str], cfg: dict, root: Path, local: dict, cli_flag: str | None = None) -> int:
+    problems = local_problems(local, cfg)
+    if problems:
+        return _fail(problems)
+    roles = names or list(local.get("roles") or [])
+    unknown = [r for r in roles if r not in cfg["roles"]]
+    if unknown:
+        print(_m("up.unknown_roles", unknown=", ".join(unknown), roles=", ".join(cfg["roles"])), file=sys.stderr)
+        return 2
+    mux = local.get("mux", "none")
+    if mux != "none" and shutil.which(mux) is None:
+        print(_m("up.no_mux", mux=mux), file=sys.stderr)
+        return 2
+    for r in list(roles):
+        rcli, rcfg, rlocal = _effective_role_cfg_local(r, cfg, local, root, cli_flag)
+        miss = missing_mcp(r, rcfg, rlocal)
+        if miss:
+            print(_m("up.skipped", role=r, why="; ".join(miss)))
+            roles.remove(r)
+            continue
+        errors = role_check(r, root, rlocal, show_warnings=False, cli=rcli)
+        if errors:
+            print(_m("up.skipped", role=r, why="; ".join(errors)))
+            roles.remove(r)
+    crew_cmd = [local["python"], str(Path(__file__).resolve())]
+    if cli_flag:
+        crew_cmd += ["--cli", cli_flag]
+    session = str(local.get("session") or session_name(cfg))
+    exists = mux in ("tmux", "psmux") and subprocess.run([mux, "has-session", "-t", session],
+                                                         capture_output=True).returncode == 0
+    running = running_roles(root)
+    for c in up_commands(roles, mux, crew_cmd, running, exists, session):
+        subprocess.run(c, check=False)
+    skipped = [r for r in roles if r in running]
+    if skipped:
+        print(_m("up.already", roles=", ".join(skipped)))
+    if mux in ("tmux", "psmux"):
+        print(_m("up.attach", mux=mux, session=session))
+    elif mux == "none":
+        print(_m("up.manual"))
+        cli_prefix = f"--cli {cli_flag} " if cli_flag else ""
+        for r in roles:
+            if r not in running:
+                print(f"  {crewlib.command_name(cfg)} {cli_prefix}{r}")
+    return 0
+
+
+# --- проверка на секреты: lib/secrets_scan.py ---------------------------------------------------
+
+from secrets_scan import scan_history, scan_secrets, scan_text  # noqa: E402,F401
+
+
+def cmd_scan_secrets(root: Path) -> int:
+    r = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=str(root), capture_output=True)
+    if r.returncode != 0:
+        print(_m("secret.not_git"), file=sys.stderr)
+        return 2
+    files = [root / p for p in r.stdout.decode("utf-8").split("\0") if p]
+    found = [(str(f.relative_to(root)), n, kind) for f, n, kind in scan_secrets(root, files)]
+    seen = {(p, n) for p, n, _ in found}
+    found += [h for h in scan_history(root) if (h[0].split(" @")[0], h[1]) not in seen]
+    for where, n, kind in found:
+        print(f"{where}:{n}: {_m('secret.' + kind)}")
+    if found:
+        print(_m("secret.found", n=len(found)))
+        return 1
+    print(_m("secret.clean", n=len(files)))
+    return 0
+
+
+# --- команды ---------------------------------------------------------------------------------
+
+def registry_problems(pids: dict[str, int], root: Path, config_dir: Path, path_map: dict,
+                      platform: str = os.name) -> list[str]:
+    """Сверка запущенных ролей с реестром сессий Claude (`<config>/sessions/<pid>.json`, по нему ListAgents и
+    SendMessage находят роли). Контейнеры с общим ~/.claude и совпавшими pid затирают записи друг друга.
+    Только читает: чужие записи не чинит и не удаляет."""
+    def key(path: str) -> str:
+        p = crewlib.native_path(path, platform, path_map).rstrip("/")
+        return p.casefold() if platform == "nt" else p
+
+    here = {key(str(root)), key(os.path.realpath(root))}  # Claude пишет cwd процесса — без симлинков
+    problems = []
+    for role, pid in sorted(pids.items()):
+        try:
+            entry = json.loads((config_dir / "sessions" / f"{pid}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            entry = None
+        if not isinstance(entry, dict):
+            problems.append(_m("status.unregistered", role=role))
+            continue
+        name, cwd = entry.get("name"), entry.get("cwd")
+        if name != role or not isinstance(cwd, str) or key(cwd) not in here:
+            problems.append(_m("status.foreign_session", role=role, name=name or "?", cwd=cwd or "?"))
+    return problems
+
+
+def _with_launch(role: str, pid: int, cli: str = "claude") -> str:
+    """«роль [agy] (модель, effort)» — по аргументам живого процесса (Linux /proc), то есть с чем роль реально запущена."""
+    args = _proc_args(pid)
+    vals = [args[k + 1] for k, a in enumerate(args[:-1]) if a in ("--model", "--effort")]
+    tag = f"{role} [{cli}]" if cli != "claude" else role
+    return f"{tag} ({', '.join(vals)})" if vals else tag
+
+
+def cmd_status(cfg: dict, root: Path) -> None:
+    hhmm = lambda ts: time.strftime("%H:%M", time.localtime(ts))  # noqa: E731
+    for name in cfg.get("editors") or {}:
+        rec = crewlib.lock_status(name, cfg, root)
+        if not rec:
+            print(_m("status.free", editor=name))
+        else:
+            key = "status.expired" if rec["expired"] else "status.held"
+            print(_m(key, editor=name, owner=rec["owner"], since=hhmm(rec["acquired_at"]), renewed=hhmm(rec["renewed_at"])))
+    info = running_role_info(root)
+    print(_m("status.running", roles=", ".join(_with_launch(r, pid, cli) for r, (pid, cli) in sorted(info.items())) or "—"))
+    claude_pids = {r: pid for r, (pid, cli) in info.items() if cli == "claude"}
+    for problem in registry_problems(claude_pids, root, claude_config_dir(), crewlib.path_map(root)):
+        print("  ! " + problem)
+
+
+def cmd_release(editor: str, cfg: dict, root: Path) -> int:
+    before = crewlib.lock_status(editor, cfg, root)
+    print(crewlib.release(editor, os.environ.get("CREW_ROLE") or None, root, LANG, cfg))
+    after = crewlib.lock_status(editor, cfg, root)
+    return 1 if before and after and after["owner"] == before["owner"] else 0  # 1 — отказ: бронь чужая
+
+
+def cmd_check(root: Path, cli: str | None = None) -> int:
+    """crew check: конфиг проекта (roles.json, roles.agy.json) и local*.json этой машины. Код 2 при ошибках."""
+    local, local_err = crewlib.read_local(root, cli)
+    errors, warnings = configcheck.check(root, None, local, cli)
+    if local_err:
+        errors.append(_m("local.broken", error=local_err))
+    elif local is None:
+        warnings.append(_m("local.missing"))
+    elif not errors:
+        errors += local_problems(local, crewlib.load_config(root, cli))
+    for ocli in crewlib.OVERLAY_CLIS:
+        if cli != ocli and (root / f".claude/crew/local.{ocli}.json").exists():
+            _, ov_local_err = crewlib.read_local(root, ocli)
+            if ov_local_err and (not local_err or ov_local_err != local_err):
+                errors.append(_m("local.broken", error=ov_local_err))
+    for head, items in (("check.errors", errors), ("check.warnings", warnings)):
+        if items:
+            print(_m(head) + "\n" + "\n".join(f"  - {x}" for x in items))
+    if not errors and not warnings:
+        print(_m("check.ok"))
+    return 2 if errors else 0
+
+
+def role_check(role: str, root: Path, local: dict, show_warnings: bool, cli: str | None = None) -> list[str]:
+    """Ошибки конфига, которые не дают запустить роль (печатает предупреждения, если просили)."""
+    errors, warnings = configcheck.check(root, role, local, cli)
+    if show_warnings:
+        for w in warnings:
+            print("  ! " + w, file=sys.stderr)
+    return errors
+
+
+def _effective_role_cfg_local(role: str, cfg: dict, local: dict, root: Path,
+                              cli_flag: str | None) -> tuple[str, dict, dict]:
+    """Вычислить (cli, cfg, local) для конкретной роли (подхватывает roles.<cli>.json / local.<cli>.json для гибрида)."""
+    rcli = crewlib.role_cli(role, cfg, local, cli_flag)
+    if rcli != crewlib.DEFAULT_CLI:
+        cfg = crewlib.load_config(root, rcli)
+        loc_ov, err = crewlib.read_local(root, rcli)
+        if loc_ov is not None and not err:
+            local = loc_ov
+    return rcli, cfg, local
+
+
+def cmd_gen(role: str, cfg: dict, root: Path, local: dict, cli_flag: str | None = None) -> int:
+    rcli, cfg, local = _effective_role_cfg_local(role, cfg, local, root, cli_flag)
+    problems = local_problems(local, cfg, role)
+    if problems:
+        return _fail(problems)
+    errors = role_check(role, root, local, show_warnings=True, cli=rcli)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 2
+    print(_m("gen.cli", cli=rcli))
+    if rcli == "agy":
+        settings = agy_session_files(role, cfg, local, root)
+        print(_m("gen.settings", path=settings))
+        print(_m("gen.prompt", path=root / ".claude/crew/state/gen" / f"prompt-{role}.agy.md"))
+    elif rcli == "codex":
+        hooks_path, cfg_path = codex_session_files(role, cfg, local, root)
+        print(_m("gen.settings", path=cfg_path))
+        print(_m("gen.prompt", path=root / ".claude/crew/state/gen" / f"prompt-{role}.codex.md"))
+    else:
+        settings, mcps = session_files(role, cfg, local, root)
+        print(_m("gen.settings", path=settings))
+        for m in mcps:
+            print("MCP:", m)
+        print(_m("gen.prompt", path=prompt_file(role, cfg, root, cli="claude")))
+    spec = cfg["roles"][role]
+    default = _m("gen.default")
+    print(_m("gen.launch", model=spec.get("model") or default, effort=spec.get("effort") or default))
+    return 0
+
+
+def _fmt(i: dict) -> str:
+    c = i["content"]
+    meta = ", ".join(f"{k}={i[k]}" for k in ("priority", "size", "role") if i.get(k))
+    who = ",".join(i.get("assignees") or []) or _m("board.nobody")
+    return f"  #{c['number']} {i.get('title', '')}  [{who}]" + (f"  ({meta})" if meta else "") + f"  {c['url']}"
+
+
+def cmd_board(args: list[str], cfg: dict, root: Path, local: dict) -> int:
+    bcfg = board.load_config(root)
+    if bcfg is None:
+        print(_m("board.disabled"), file=sys.stderr)
+        return 2
+    me = local.get("github")
+    if not isinstance(me, str) or not me:
+        print(_m("board.no_github"), file=sys.stderr)
+        return 2
+    board.LANG = LANG
+    b = board.Board(bcfg)
+    sub, rest = (args[0] if args else ""), args[1:]
+
+    def num(x: str) -> int:
+        if not x.lstrip("#").isdigit():
+            raise ValueError(_m("board.bad_number", value=repr(x)))
+        return int(x.lstrip("#"))
+    try:
+        if sub == "ready":
+            for title, items in ((_m("board.ready_mine", me=me), b.ready_mine(me)), (_m("board.ready_free"), b.ready_free())):
+                print(title)
+                print("\n".join(_fmt(i) for i in items) or "  —")
+            return 0
+        if sub == "mine":
+            print(_m("board.mine", me=me))
+            print("\n".join(_fmt(i) + f"  status={i.get('status')}  updated={i.get('updatedAt') or '?'}"
+                            for i in b.mine(me)) or "  —")
+            return 0
+        if sub == "take" and len(rest) == 2 and rest[1] in cfg["roles"]:
+            b.take(num(rest[0]), rest[1], me)
+            print(_m("board.taken", n=num(rest[0]), me=me, role=rest[1]))
+            return 0
+        if sub == "move" and len(rest) == 2:
+            powers = crewlib.powers(os.environ.get("CREW_ROLE") or "", cfg)
+            b.move(num(rest[0]), rest[1], me, may_ready="set_ready" in powers, may_done="set_done" in powers)
+            print(f"#{num(rest[0])}: {rest[1]}")
+            return 0
+        if sub == "comment" and len(rest) == 2:
+            b.comment(num(rest[0]), rest[1])
+            print(_m("board.commented", n=num(rest[0])))
+            return 0
+        if sub == "new" and len(rest) >= 3 and rest[0] in cfg["roles"]:
+            parent = None
+            if "--parent" in rest:
+                k = rest.index("--parent")
+                parent = num(rest[k + 1] if k + 1 < len(rest) else "")
+                rest = [x for k, x in enumerate(rest) if x != "--parent" and (k == 0 or rest[k - 1] != "--parent")]
+            n = b.new_issue(rest[1], rest[2], role=rest[0], parent=parent, me=me)
+            print(_m("board.created_sub", n=n, parent=parent) if parent else _m("board.created", n=n))
+            return 0
+    except ValueError as e:
+        print(f"board: {e}", file=sys.stderr)
+        return 2
+    except board.BoardError as e:
+        print(f"board: {e}", file=sys.stderr)
+        return 1
+    print(_m("crew.usage"), file=sys.stderr)
+    return 2
+
+
+def _git(root: Path, *args: str, paths: list[str] | None = None) -> subprocess.CompletedProcess:
+    """git в общей рабочей копии: пути — буквально (без glob) и через stdin (лимит командной строки Windows);
+    index.lock соседней роли — подождать и повторить."""
+    env = dict(os.environ, GIT_LITERAL_PATHSPECS="1")
+    extra = ["--pathspec-from-file=-", "--pathspec-file-nul"] if paths is not None else []
+    data = "\0".join(paths).encode("utf-8") if paths is not None else None
+    for _ in range(10):
+        r = subprocess.run(["git", "-C", str(root), *args, *extra], input=data, capture_output=True, env=env)
+        if b"index.lock" not in r.stderr:
+            return r
+        time.sleep(1)
+    return r
+
+
+def _changed(root: Path) -> list[str]:
+    """Изменённые пути (у переименования — и новый, и старый)."""
+    out = _git(root, "status", "--porcelain=v1", "-z", "-uall").stdout.decode("utf-8", "replace").split("\0")
+    paths, k = [], 0
+    while k < len(out):
+        e = out[k]
+        if len(e) > 3:
+            paths.append(e[3:])
+            if e[0] in "RC" and k + 1 < len(out):
+                paths.append(out[k + 1])
+                k += 1
+        k += 1
+    return paths
+
+
+def _own(p: str, role: str, cfg: dict, root: Path) -> bool:
+    """Путь в зоне роли (зона, песочница, планы); X<companion_suffix> — свой, если свой X."""
+    suffix = cfg.get("companion_suffix") or ""
+    companion = bool(suffix) and p.endswith(suffix)
+    base = p[:-len(suffix)] if companion else p
+    path = crewlib.normalize_path(base, root, root)
+    if crewlib.zone_owner(path, cfg, root) != role:
+        return False
+    return companion or crewlib.check_write(role, path, cfg, root) is None
+
+
+def cmd_commit(args: list[str], cfg: dict, root: Path) -> int:
+    """Коммит только своих файлов явными путями: зона, песочница, планы роли, сопутствующие файлы (companion_suffix)
+    её файлов и новых папок над ними.
+    `--only <пути>` — только эти свои файлы и папки (в зоне изменения нескольких задач).
+    Общие файлы (письма в docs/inbox/) — только перечисленные после `--`."""
+    role = os.environ.get("CREW_ROLE")
+    if role not in cfg["roles"]:
+        print(_m("commit.only_role"), file=sys.stderr)
+        return 2
+    extra = []
+    if "--" in args:
+        k = args.index("--")
+        args, extra = args[:k], args[k + 1:]
+    only = None
+    if "--only" in args:
+        k = args.index("--only")
+        args, only = args[:k], [o.replace("\\", "/").removeprefix("./").rstrip("/") for o in args[k + 1:]]
+    if len(args) < 2 or not args[0].lstrip("#").isdigit():
+        print(_m("commit.usage"), file=sys.stderr)
+        return 2
+    number, msg = args[0].lstrip("#"), " ".join(args[1:])
+    for e in extra:
+        if not _own(e, role, cfg, root) and crewlib.check_write(role, crewlib.normalize_path(e, root, root), cfg, root):
+            print(_m("commit.not_yours", path=e), file=sys.stderr)
+            return 2
+    for o in only or []:
+        if not _own(o, role, cfg, root):
+            print(_m("commit.only_not_own", path=o), file=sys.stderr)
+            return 2
+    changed = _changed(root)
+    mine = [p for p in changed if _own(p, role, cfg, root)]
+    if only is not None:
+        def chosen(p: str) -> bool:
+            suffix = cfg.get("companion_suffix") or ""
+            base = (p[:-len(suffix)] if suffix and p.endswith(suffix) else p).casefold()
+            return any(base == o.casefold() or base.startswith(o.casefold() + "/") for o in only)
+        mine = [p for p in mine if chosen(p)]
+    if cfg.get("companion_suffix"):  # сопутствующие файлы новых папок над своими файлами — иначе их не закоммитит никто
+        sfx = cfg["companion_suffix"]
+        parents = {"/".join(p.split("/")[:i]) + sfx for p in mine for i in range(1, p.count("/") + 1)}
+        mine += sorted(m for m in parents & set(changed) if m not in mine)
+    paths = mine + [e for e in extra if e in changed]
+    if not paths:
+        print(_m("commit.nothing"))
+        return 1
+    existing = [p for p in paths if (root / p).exists()]
+    if existing:
+        r = _git(root, "add", "-A", paths=existing)
+        if r.returncode != 0:
+            sys.stderr.write(r.stderr.decode("utf-8", "replace"))
+            return 1
+    ref = f"#{number}" if board.load_config(root) is not None else number  # без доски — номер файла задачи
+    r = _git(root, "commit", "-m", f"[{role}] {msg} Refs {ref}", paths=paths)
+    sys.stdout.write(r.stdout.decode("utf-8", "replace"))
+    sys.stderr.write(r.stderr.decode("utf-8", "replace"))
+    return 0 if r.returncode == 0 else 1
+
+
+def _ppid(pid: int) -> int | None:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return int(stat[stat.rindex(")") + 2:].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def cmd_adopt(role: str, cfg: dict, root: Path) -> int:
+    """Зарегистрировать как роль сессию Claude или Antigravity, из которой вызван crew (запущена не через crew)."""
+    if not Path("/proc/self").exists():
+        print(_m("adopt.linux_only"), file=sys.stderr)
+        return 2
+    if role in running_roles(root):
+        print(_m("adopt.already", role=role), file=sys.stderr)
+        return 1
+    pid = os.getppid()
+    while pid and pid > 0:
+        bases = {os.path.basename(a) for a in _proc_args(pid)}
+        found = next((c for c in ("agy", "codex", "claude") if c in bases), None)
+        if found:
+            write_pid(role, pid, root, adopted=True, cli=found)
+            if found == "agy" and os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+                _write_text(root / ".claude/crew/state" / f"{role}.agy.session",
+                            os.environ["ANTIGRAVITY_CONVERSATION_ID"] + "\n")
+            elif found == "codex" and os.environ.get("CODEX_SESSION_ID"):
+                _write_text(root / ".claude/crew/state" / f"{role}.codex.session",
+                            os.environ["CODEX_SESSION_ID"] + "\n")
+            elif found == "claude" and os.environ.get("CLAUDE_CODE_SESSION_ID"):
+                _write_text(root / ".claude/crew/state" / f"{role}.session",
+                            os.environ["CLAUDE_CODE_SESSION_ID"] + "\n")
+            label = {"agy": "Antigravity", "codex": "Codex", "claude": "Claude"}[found]
+            print(_m("adopt.done", role=role, cli=label, pid=pid))
+            return 0
+        pid = _ppid(pid) if pid != 1 else None
+    print(_m("adopt.not_found"), file=sys.stderr)
+    return 2
+
+
+def cmd_boot(cfg: dict, root: Path, local: dict, cli_flag: str | None = None) -> int:
+    """После пересоздания контейнера: доставить tmux и gh, восстановить команду crew, поднять роли."""
+    need = {"tmux": "tmux", "psmux": None, "wt": None}.get(local.get("mux", "none"))
+    want_gh = "gh" if board.load_config(root) is not None else None
+    pkgs = [cmd for cmd in (need, want_gh) if cmd and shutil.which(cmd) is None]  # в Debian пакет = команда
+    if pkgs:
+        if shutil.which("apt-get"):
+            print(_m("boot.installing", pkgs=" ".join(pkgs)))
+            apt_env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+            subprocess.run(["apt-get", "update", "-qq"], env=apt_env, check=False)
+            subprocess.run(["apt-get", "install", "-y", "-qq", *pkgs], env=apt_env, check=False)
+        else:
+            hint = " (winget install GitHub.cli)" if os.name == "nt" else ""
+            print(_m("boot.manual", pkgs=" ".join(pkgs) + hint), file=sys.stderr)
+    # глобальный crew — crew-global: сам находит ближайший проект с .claude/crew/, поэтому один на все проекты машины
+    bindir = Path("/usr/local/bin") if os.access("/usr/local/bin", os.W_OK) else Path.home() / ".local/bin"
+    for name in NAMES:  # crew и команда проекта — обе ссылки на crew-global
+        link = bindir / name
+        if os.name != "nt" and bindir.is_dir() and not link.exists() and not link.is_symlink():
+            try:
+                link.symlink_to(Path(__file__).resolve().parent / "crew-global")
+                print(_m("boot.linked", link=link, cmd=name))
+            except OSError:
+                pass
+    if shutil.which("gh") and subprocess.run(["gh", "auth", "status"], capture_output=True).returncode != 0:
+        print(_m("boot.gh_auth"))
+    return cmd_up([], cfg, root, local, cli_flag=cli_flag)
+
+
+def _record_launch_pane(role: str, root: Path, local: dict | None, cfg: dict) -> None:
+    pane = os.environ.get("TMUX_PANE") or ""
+    if not pane:
+        bus.clear_pane(root, role)
+        return
+    mux = (local or {}).get("mux")
+    if mux not in ("psmux", "tmux"):
+        mux = "psmux" if os.environ.get("PSMUX_SESSION") else "tmux"
+    session = os.environ.get("PSMUX_SESSION") or str((local or {}).get("session") or session_name(cfg))
+    socket = os.environ.get("TMUX", "").split(",", 1)[0] if mux == "tmux" else ""
+    bus.record_pane(root, role, mux=mux, pane=pane, session=session, socket=socket)
+
+
+def cmd_launch(role: str, new: bool, cfg: dict, root: Path, local: dict, cli_flag: str | None = None) -> int:
+    rcli, cfg, local = _effective_role_cfg_local(role, cfg, local, root, cli_flag)
+    problems = local_problems(local, cfg, role)
+    if problems:
+        return _fail(problems)
+    errors = role_check(role, root, local, show_warnings=False, cli=rcli)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 2
+    if role in running_roles(root):
+        print(_m("launch.already", role=role), file=sys.stderr)
+        return 1
+    if rcli == "agy":
+        conv_id = pick_agy_session(role, new, root)
+        argv = build_agy_argv(role, cfg, root, conv_id, local)
+        binary = "agy"
+    elif rcli == "codex":
+        sid = pick_codex_session(role, new, root)
+        argv = build_codex_argv(role, cfg, root, sid, local)
+        binary = "codex"
+    else:
+        sid, resume = pick_session(role, new, root)
+        argv = build_argv(role, cfg, root, sid, resume, local)
+        binary = "claude"
+    if shutil.which(binary) is None:
+        print(_m("crew.no_bin", binary=binary), file=sys.stderr)
+        return 2
+    env = launch_env(role, root, local, cfg=cfg, cli=rcli)
+    bus.clear_activity(root, role)
+    _record_launch_pane(role, root, local, cfg)
+    if os.name == "nt":
+        # на Windows нет exec: дочерний процесс, pid-файл — его pid
+        proc = subprocess.Popen([shutil.which(binary) or binary, *argv[1:]], env=env, cwd=str(root))
+        write_pid(role, proc.pid, root, cli=rcli)
+        try:
+            return proc.wait()
+        finally:
+            _retry(lambda: (root / ".claude/crew/state" / f"{role}.pid").unlink(missing_ok=True))
+            bus.clear_pane(root, role)
+            bus.clear_activity(root, role)
+    write_pid(role, os.getpid(), root, cli=rcli)  # exec сохраняет pid
+    os.chdir(root)
+    os.execvpe(binary, argv, env)
+
+
+def _all_known_roles(cfg: dict, root: Path) -> list[str]:
+    roles = set(cfg.get("roles") or {})
+    for ocli in crewlib.OVERLAY_CLIS:
+        ov, _ = crewlib.read_cli_roles(root, ocli)
+        if ov and isinstance(ov.get("roles"), dict):
+            roles |= set(ov["roles"])
+    return sorted(roles)
+
+
+def cmd_agents(cfg: dict, root: Path) -> int:
+    info = running_role_info(root)
+    for r in _all_known_roles(cfg, root):
+        n = bus.unread_count(root, r)
+        if r in info:
+            pid, rcli = info[r]
+            st = _m("bus.online", cli=rcli, pid=pid)
+        else:
+            st = _m("bus.offline")
+        suffix = _m("bus.unread", n=n) if n else ""
+        print(f"  {r}: {st}{suffix}")
+    return 0
+
+
+def cmd_send(args: list[str], cfg: dict, root: Path) -> int:
+    if len(args) < 2:
+        print(_m("bus.usage_send"), file=sys.stderr)
+        return 2
+    target, rest = args[0], args[1:]
+    known = _all_known_roles(cfg, root)
+    if target not in known:
+        print(_m("bus.unknown_role", role=target, roles=", ".join(known)), file=sys.stderr)
+        return 2
+    if rest[0] == "--file":
+        if len(rest) != 2:
+            print(_m("bus.usage_send"), file=sys.stderr)
+            return 2
+        try:
+            text = Path(rest[1]).read_text(encoding="utf-8")
+        except OSError as e:
+            print(_m("bus.file_error", path=rest[1], error=e), file=sys.stderr)
+            return 2
+    elif rest == ["-"]:
+        text = sys.stdin.read()
+    else:
+        text = " ".join(rest)
+    if not text.strip():
+        print(_m("bus.usage_send"), file=sys.stderr)
+        return 2
+    sender = os.environ.get("CREW_ROLE") or "user"
+    msg = bus.send(root, sender, target, text)
+    info = running_role_info(root)
+    if target in info:
+        _, rcli = info[target]
+        rlocal = crewlib.local_config(root, rcli)
+        status = bus.wake_role(root, target, cli=rcli, local=rlocal, cfg=cfg)
+        if status == "not_ready":
+            print(_m("bus.sent_not_ready", role=target, id=msg["id"]))
+        elif status == "typing":
+            print(_m("bus.sent_typing", role=target, id=msg["id"]))
+        else:
+            print(_m("bus.sent", role=target, id=msg["id"]))
+    else:
+        print(_m("bus.sent_offline", role=target, id=msg["id"]))
+    return 0
+
+
+def cmd_wake(args: list[str], cfg: dict, root: Path) -> int:
+    known = _all_known_roles(cfg, root)
+    info = running_role_info(root)
+    if args:
+        unknown = [r for r in args if r not in known]
+        if unknown:
+            print(_m("bus.unknown_role", role=", ".join(unknown), roles=", ".join(known)), file=sys.stderr)
+            return 2
+        targets = args
+    else:
+        targets = [r for r in sorted(info) if bus.unread_count(root, r) > 0]
+        if not targets:
+            print(_m("bus.wake_none"))
+            return 0
+    for r in targets:
+        if r not in info:
+            print(f"  {r}: {_m('bus.offline')}")
+            continue
+        if bus.unread_count(root, r) == 0:
+            print(f"  {r}: {_m('bus.empty')}")
+            continue
+        _, rcli = info[r]
+        rlocal = crewlib.local_config(root, rcli)
+        status = bus.wake_role(root, r, cli=rcli, local=rlocal, cfg=cfg)
+        print(f"  {r}: {_m('bus.wake_' + status)}")
+    return 0
+
+
+def cmd_inbox(args: list[str], root: Path) -> int:
+    role = os.environ.get("CREW_ROLE") or None
+    if not role:
+        print(_m("bus.only_role", sub="inbox"), file=sys.stderr)
+        return 2
+    msgs = bus.read_inbox(root, role, consume="--peek" not in args)
+    print(bus.format_messages(msgs) if msgs else _m("bus.empty"))
+    return 0
+
+
+def cmd_wait(args: list[str], root: Path) -> int:
+    role = os.environ.get("CREW_ROLE") or None
+    if not role:
+        print(_m("bus.only_role", sub="wait"), file=sys.stderr)
+        return 2
+    timeout: float | None = None
+    if "--timeout" in args:
+        k = args.index("--timeout")
+        raw_t = args[k + 1] if k + 1 < len(args) else ""
+        try:
+            timeout = float(raw_t)
+            if timeout <= 0:
+                raise ValueError
+        except ValueError:
+            print(_m("bus.bad_timeout", value=repr(raw_t)), file=sys.stderr)
+            return 2
+    msgs = bus.wait_for_messages(root, role, timeout=timeout)
+    if not msgs:
+        print(_m("bus.timeout"))
+        return 1
+    print(bus.format_messages(msgs))
+    return 0
+
+
+KIT_PARTS = ("bin", "lib", "hooks", "tests")  # код набора; остальное в .claude/crew/ — файлы проекта
+PROJECT_TESTS = ".claude/crew/project_tests"  # тесты проекта: не часть набора, self-update их не трогает
+
+
+def cmd_test(root: Path) -> int:
+    """crew test: тесты набора (.claude/crew/tests), затем тесты проекта (project_tests) — с crewlib и
+    project_rules в sys.path. Код выхода — худший из двух."""
+    kit_lib = Path(__file__).resolve().parents[1] / "lib"
+    code = 0
+    for d, extra in ((root / ".claude/crew/tests", []), (root / PROJECT_TESTS, [str(kit_lib), str(root / ".claude/crew")])):
+        if not d.is_dir():
+            continue
+        env = dict(os.environ)
+        if extra:
+            env["PYTHONPATH"] = os.pathsep.join([*extra, *filter(None, [os.environ.get("PYTHONPATH")])])
+        r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", str(d), "-t", str(d)], cwd=str(root), env=env)
+        code = max(code, 0 if r.returncode == 5 else r.returncode)  # 5 — «тестов нет» (Python 3.12+): не провал
+    return code
+
+
+def cmd_migrate(root: Path) -> int:
+    """crew migrate: привести roles.json / local.json / board.json к схеме набора. Ошибка — файлы не тронуты."""
+    try:
+        changes = migrations.plan(root)
+        migrations.apply(changes)
+    except (migrations.MigrationError, OSError) as e:
+        print(_m("migrate.failed", error=e), file=sys.stderr)
+        return 1
+    for path, _, keys in changes:
+        print(_m("migrate.changed", file=path.name, keys=", ".join(keys)))
+    if not changes:
+        print(_m("migrate.none", schema=crewlib.SCHEMA))
+    return 0
+
+
+def cmd_version(cfg: dict) -> int:
+    version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
+    print(_m("version.line", version=version, kit=crewlib.SCHEMA, project=cfg.get("schema", 1)))
+    return 0
+
+
+def is_git_source(src: str) -> bool:
+    return bool(re.match(r"^(git@|https?://|ssh://|file://)", src)) or src.endswith(".git")
+
+
+def cmd_self_update_from(src: str, ref: str | None, root: Path) -> int:
+    """self-update из папки или git-адреса (клон --depth 1 во временную папку, удаляется после)."""
+    if not is_git_source(src):
+        return cmd_self_update(Path(src), root)
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix="crew-kit-"))
+    try:
+        r = subprocess.run(["git", "clone", "-q", "--depth", "1", *(["--branch", ref] if ref else []), src, str(tmp / "ai-crew")],
+                           capture_output=True)
+        if r.returncode != 0:
+            print(_m("update.clone_failed", src=src, error=r.stderr.decode("utf-8", "replace").strip()), file=sys.stderr)
+            return 2
+        return cmd_self_update(tmp / "ai-crew", root)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cmd_self_update(src: Path, root: Path) -> int:
+    """Обновить код набора из папки ai-crew: заменить bin/ lib/ hooks/ tests/ и VERSION, не трогая файлы проекта.
+    Сначала полная копия во временную папку рядом, затем подмена — сбой посередине не оставит набор наполовину."""
+    import tempfile
+    src = src.resolve()
+    crew = root / ".claude/crew"
+    if not all((src / p).exists() for p in ("VERSION", "bin/crew", "lib/crewlib.py", "hooks/pretool.py")) \
+            or src == crew.resolve():
+        print(_m("update.bad_src", src=src), file=sys.stderr)
+        return 2
+    old = (crew / "VERSION").read_text(encoding="utf-8").strip() if (crew / "VERSION").exists() else "?"
+    stage = Path(tempfile.mkdtemp(prefix=".update-", dir=crew))
+    try:
+        parts = [p for p in KIT_PARTS if (src / p).is_dir()]
+        for part in parts:
+            shutil.copytree(src / part, stage / part, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy2(src / "VERSION", stage / "VERSION")
+        for part in parts:
+            shutil.rmtree(crew / part, ignore_errors=True)
+            os.replace(stage / part, crew / part)
+        os.replace(stage / "VERSION", crew / "VERSION")
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    print(_m("update.done", old=old, new=(crew / "VERSION").read_text(encoding="utf-8").strip()))
+    # миграции живут в новой версии: старый процесс о них не знает — зовём новый crew
+    r = subprocess.run([sys.executable, str(crew / "bin/crew"), "migrate"], env=dict(os.environ, CREW_ROOT=str(root)))
+    if r.returncode != 0:
+        print(_m("update.migrate_failed"), file=sys.stderr)
+        return 1
+    return 0
+
+
+def _extract_cli(argv: list[str]) -> tuple[str | None, list[str], str | None]:
+    """Вынуть `--cli claude|agy` (до подкоманды или у up/gen/check/boot/status/<роль>); не трогать текст commit/send."""
+    cli_val: str | None = None
+    out: list[str] = []
+    k = 0
+    free_text_cmds = {"commit", "send", "board"}
+    seen_cmd: str | None = None
+    while k < len(argv):
+        a = argv[k]
+        if seen_cmd in free_text_cmds or a == "--":
+            out.extend(argv[k:])
+            break
+        if a == "--cli":
+            if k + 1 >= len(argv):
+                return None, out, ""
+            cli_val = argv[k + 1]
+            k += 2
+            continue
+        if a.startswith("--cli="):
+            cli_val = a.split("=", 1)[1]
+            k += 1
+            continue
+        if seen_cmd is None and not a.startswith("-"):
+            seen_cmd = a
+        out.append(a)
+        k += 1
+    if cli_val is not None and cli_val not in crewlib.CLIS:
+        return None, out, cli_val
+    return cli_val, out, None
+
+
+def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):  # вывод в pipe на Windows иначе идёт в ANSI-кодировке
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
+    global LANG
+    root = crewlib.root()
+    cli_flag, argv, bad_cli = _extract_cli(argv)
+    if bad_cli is not None:
+        print(_m("crew.bad_cli", value=repr(bad_cli), known=", ".join(crewlib.CLIS)), file=sys.stderr)
+        return 2
+    env_cli = os.environ.get("CREW_CLI")
+    cli_override = cli_flag or (env_cli if env_cli in crewlib.CLIS else None)
+
+    if argv[:1] == ["check"]:
+        try:
+            base_cfg = crewlib.load_config(root)
+            LANG = base_cfg.get("lang") if isinstance(base_cfg, dict) else None
+            DEFAULTS.update(cmd=crewlib.command_name(base_cfg), guide=crewlib.guide_ref(base_cfg))
+        except (OSError, ValueError, AttributeError):
+            base_cfg = None
+        base_local = crewlib.local_config(root)
+        active = crewlib.default_cli(base_cfg, base_local, cli_override, root=root)
+        return cmd_check(root, cli=active)
+    try:
+        base_cfg = crewlib.load_config(root)
+        base_local = crewlib.local_config(root)
+        active_cli = crewlib.default_cli(base_cfg, base_local, cli_override, root=root)
+        cfg = crewlib.load_config(root, active_cli)
+    except (OSError, ValueError) as e:
+        print(_m("config.broken", error=e), file=sys.stderr)
+        return 2
+    LANG = cfg.get("lang")
+    global NAMES
+    NAMES = tuple(dict.fromkeys(("crew", crewlib.command_name(cfg))))
+    DEFAULTS.update(lead=crewlib.addressee("release_any_lock", cfg, with_user=True),
+                    cmd=crewlib.command_name(cfg), guide=crewlib.guide_ref(cfg))
+    if not argv or argv[0] in ("-h", "--help"):
+        print(_m("crew.usage"))
+        print(_m("crew.roles", roles=", ".join(cfg["roles"])))
+        return 0
+    cmd = argv[0]
+    if cmd == "status":
+        cmd_status(cfg, root)
+        return 0
+    if cmd == "agents":
+        return cmd_agents(cfg, root)
+    if cmd == "send":
+        return cmd_send(argv[1:], cfg, root)
+    if cmd == "inbox":
+        return cmd_inbox(argv[1:], root)
+    if cmd == "wait":
+        return cmd_wait(argv[1:], root)
+    if cmd == "wake":
+        return cmd_wake(argv[1:], cfg, root)
+    if cmd == "scan-secrets":
+        return cmd_scan_secrets(root)
+    if cmd == "test":
+        return cmd_test(root)
+    if cmd == "commit":
+        return cmd_commit(argv[1:], cfg, root)
+    if cmd == "self-update":
+        rest = argv[1:]
+        ref = None
+        if "--ref" in rest:
+            k = rest.index("--ref")
+            ref = rest[k + 1] if k + 1 < len(rest) else None
+            rest = rest[:k] + rest[k + 2:]
+        if len(rest) != 1 or ("--ref" in argv and not ref):
+            print(_m("update.usage"), file=sys.stderr)
+            return 2
+        return cmd_self_update_from(rest[0], ref, root)
+    if cmd == "migrate":
+        return cmd_migrate(root)
+    if cmd == "version":
+        return cmd_version(cfg)
+    if cmd == "release":
+        editors = list(cfg.get("editors") or {})
+        if not editors:
+            print(_m("crew.no_editors"), file=sys.stderr)
+            return 2
+        if len(argv) < 2 or argv[1] not in editors:
+            print(_m("crew.release_usage", editors="|".join(editors)), file=sys.stderr)
+            return 2
+        return cmd_release(argv[1], cfg, root)
+    role = argv[1] if cmd in ("gen", "adopt") and len(argv) > 1 else cmd
+    if cmd not in ("up", "board", "boot") and role not in cfg["roles"]:
+        print(_m("crew.unknown_role", role=role, roles=", ".join(cfg["roles"])), file=sys.stderr)
+        return 2
+    local, code = load_local(root, active_cli)
+    if local is None:
+        return code
+    if cmd == "adopt":
+        return cmd_adopt(role, cfg, root)
+    if cmd == "boot":
+        return cmd_boot(cfg, root, local, cli_flag=cli_override)
+    if cmd == "up":
+        return cmd_up(argv[1:], cfg, root, local, cli_flag=cli_override)
+    if cmd == "board":
+        return cmd_board(argv[1:], cfg, root, local)
+    if cmd == "gen":
+        return cmd_gen(role, cfg, root, local, cli_flag=cli_override)
+    return cmd_launch(cmd, "--new" in argv, cfg, root, local, cli_flag=cli_override)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

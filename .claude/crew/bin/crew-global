@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Глобальная команда crew: находит ближайший проект с .claude/crew/ вверх от текущей папки и запускает его crew.
+Ставится один раз на машину (GUIDE.md, шаг 1); у каждого проекта — свой набор и свои роли.
+Global crew command: finds the nearest project with .claude/crew/ upwards from the current folder and runs its crew."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def find_project(start: Path) -> Path | None:
+    for d in (start, *start.parents):
+        if (d / ".claude/crew/bin/crew").is_file() and (d / ".claude/crew/roles.json").is_file():
+            return d
+    return None
+
+
+def main() -> int:
+    env_root = os.environ.get("CREW_ROOT")
+    project = Path(env_root) if env_root else find_project(Path.cwd().resolve())
+    if project is None:
+        name = os.path.basename(sys.argv[0]) or "crew"  # ссылка может называться командой проекта
+        print(f"{name}: no .claude/crew/ in this folder or above (нет .claude/crew/ здесь и выше) — "
+              "cd into a crew project", file=sys.stderr)
+        return 2
+    script = project / ".claude/crew/bin/crew"
+    env = dict(os.environ, CREW_ROOT=str(project))
+    if os.name == "nt":
+        return subprocess.call([sys.executable, str(script), *sys.argv[1:]], env=env)
+    os.execve(sys.executable, [sys.executable, str(script), *sys.argv[1:]], env)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

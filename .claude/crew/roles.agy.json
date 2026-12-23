@@ -1,0 +1,25 @@
+{
+  "roles": {
+    "manager": {
+      "model": "gemini-4-neon-medium"
+    },
+    "harness": {
+      "model": "gemini-4-neon-xhigh"
+    },
+    "core": {
+      "model": "gemini-4-neon-xhigh"
+    },
+    "prockit": {
+      "model": "gemini-4-neon-xhigh"
+    },
+    "lamplight": {
+      "model": "gemini-4-neon-high"
+    },
+    "solar": {
+      "model": "gemini-4-neon-xhigh"
+    },
+    "player": {
+      "model": "gemini-4-neon-high"
+    }
+  }
+}

@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Лёгкий stdio MCP-сервер шины сообщений ai-crew (`crew-bus`, только Python stdlib).
+
+Инструменты:
+- `list_roles`   — роли проекта, кто запущен и сколько непрочитанных сообщений;
+- `send_message` — отправить сообщение другой роли (в очередь `.claude/crew/state/bus/<роль>/`);
+- `read_inbox`   — прочитать входящие сообщения своей роли (`CREW_ROLE`).
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import bus  # noqa: E402
+import crewlib  # noqa: E402
+
+TOOLS = [
+    {
+        "name": "list_roles",
+        "description": "List all configured crew roles, their running status (claude/agy) and unread message counts.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "send_message",
+        "description": "Send a message ([TASK], [DONE], [ASK], [BLOCKED], [EDITOR], [FYI]) to another crew role.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "to": {"type": "string", "description": "Target role name from roles.json"},
+                "message": {"type": "string", "description": "Message text"},
+            },
+            "required": ["to", "message"],
+        },
+    },
+    {
+        "name": "read_inbox",
+        "description": "Read incoming messages queued for your role (CREW_ROLE).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "peek": {"type": "boolean", "description": "If true, do not consume messages (default false)"},
+            },
+        },
+    },
+]
+
+
+def _proc_start_time(pid: int) -> str | None:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return stat[stat.rindex(")") + 2:].split()[19]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _win_alive(pid: int) -> bool:
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+    k32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+    k32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    h = k32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return ctypes.get_last_error() == 5
+    try:
+        code = ctypes.c_ulong()
+        return bool(k32.GetExitCodeProcess(h, ctypes.byref(code)) and code.value == 259)
+    finally:
+        k32.CloseHandle(h)
+
+
+def _running_info(root: Path) -> dict[str, tuple[int, str]]:
+    """Живые pid-файлы: role -> (pid, cli). Проверяет liveness на Linux (/proc + start_time) и Windows."""
+    out: dict[str, tuple[int, str]] = {}
+    state = root / ".claude/crew/state"
+    if not state.is_dir():
+        return out
+    linux = Path("/proc/self").exists()
+    for pf in state.glob("*.pid"):
+        try:
+            parts = pf.read_text(encoding="utf-8").split()
+            pid = int(parts[0])
+        except (OSError, ValueError, IndexError):
+            continue
+        if pid <= 0:
+            continue
+        start = parts[1] if len(parts) > 1 and parts[1] != "-" else None
+        if os.name == "nt":
+            alive = _win_alive(pid)
+        else:
+            try:
+                os.kill(pid, 0)
+                alive = not (linux and start and _proc_start_time(pid) != start)
+            except ProcessLookupError:
+                alive = False
+            except PermissionError:
+                alive = True
+        if alive:
+            cli = next((p for p in parts[2:] if p in crewlib.CLIS), "claude")
+            out[pf.stem] = (pid, cli)
+    return out
+
+
+def _call_tool(name: str, args: dict, root: Path, role: str | None) -> tuple[str, bool]:
+    cli = os.environ.get("CREW_ROLE_CLI") or os.environ.get("CREW_CLI") or None
+    cfg = crewlib.load_config(root, cli)
+    all_roles = dict(cfg.get("roles") or {})
+    # Подхватить роли из всех оверлеев roles.<cli>.json в гибридной команде
+    for ocli in crewlib.OVERLAY_CLIS:
+        ov, _ = crewlib.read_cli_roles(root, ocli)
+        if ov and isinstance(ov.get("roles"), dict):
+            for r in ov["roles"]:
+                all_roles.setdefault(r, {})
+
+    if name == "list_roles":
+        running = _running_info(root)
+        lines = []
+        for r in sorted(all_roles):
+            n = bus.unread_count(root, r)
+            if r in running:
+                pid, rcli = running[r]
+                st = f"running ({rcli}, pid {pid})"
+            else:
+                st = "offline"
+            suffix = f", unread: {n}" if n else ""
+            lines.append(f"- {r}: {st}{suffix}")
+        return ("\n".join(lines) or "No roles configured."), False
+
+    if name == "send_message":
+        target = str(args.get("to") or "").strip()
+        text = str(args.get("message") or "")
+        if target not in all_roles:
+            return f"Unknown role `{target}`. Roles: {', '.join(sorted(all_roles))}", True
+        if not text.strip():
+            return "Message text must not be empty.", True
+        msg = bus.send(root, role or "user", target, text)
+        running = _running_info(root)
+        if target in running:
+            _, rcli = running[target]
+            rlocal = crewlib.local_config(root, rcli)
+            status = bus.wake_role(root, target, cli=rcli, local=rlocal, cfg=cfg)
+            if status == "not_ready":
+                return (
+                    f"Sent to `{target}` ({msg['id']}); pane is not at an empty prompt "
+                    f"(e.g. trust/approval dialog) — it will receive the message once ready.",
+                    False,
+                )
+            if status == "typing":
+                return (
+                    f"Sent to `{target}` ({msg['id']}); user is typing in that pane — "
+                    f"it will receive the message on the next turn.",
+                    False,
+                )
+            return f"Sent to `{target}` ({msg['id']}).", False
+        return f"Queued for `{target}` ({msg['id']}); role is currently offline — it will receive it on start.", False
+
+    if name == "read_inbox":
+        if not role:
+            return "CREW_ROLE is not set; read_inbox works only inside a role session.", True
+        msgs = bus.read_inbox(root, role, consume=not bool(args.get("peek")))
+        return (bus.format_messages(msgs) if msgs else "No incoming messages."), False
+
+    return f"Unknown tool: {name}", True
+
+
+def _reply(msg_id, result=None, error=None) -> None:
+    payload = {"jsonrpc": "2.0", "id": msg_id}
+    if error is not None:
+        payload["error"] = error
+    else:
+        payload["result"] = result
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def main() -> int:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    root = crewlib.root()
+    role = os.environ.get("CREW_ROLE") or None
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except ValueError:
+            continue
+        mid = req.get("id")
+        method = req.get("method")
+        params = req.get("params") or {}
+        if method == "initialize":
+            _reply(mid, {
+                "protocolVersion": params.get("protocolVersion") or "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "crew-bus", "version": "1.0.0"},
+            })
+        elif method == "ping" and mid is not None:
+            _reply(mid, {})
+        elif method == "tools/list" and mid is not None:
+            _reply(mid, {"tools": TOOLS})
+        elif method == "tools/call" and mid is not None:
+            try:
+                text, is_err = _call_tool(params.get("name", ""), params.get("arguments") or {}, root, role)
+            except Exception as e:  # noqa: BLE001
+                text, is_err = f"crew-bus error: {e!r}", True
+            _reply(mid, {"content": [{"type": "text", "text": text}], "isError": is_err})
+        elif mid is not None:
+            _reply(mid, error={"code": -32601, "message": f"Method not found: {method}"})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,170 @@
+{
+  "schema": 2,
+  "project": "PlayNewGame",
+  "lang": "ru",
+  "cli": "agy",
+  "session": "png",
+  "ttl_seconds": 600,
+  "always_denied_dirs": [
+    "node_modules",
+    "dist",
+    "coverage",
+    "test-results",
+    "playwright-report",
+    ".vite"
+  ],
+  "denied_suffixes": [
+    ".tsbuildinfo"
+  ],
+  "shared_paths": [
+    "docs/inbox",
+    ".superpowers"
+  ],
+  "sandbox": "sandbox",
+  "plans": "docs/plans",
+  "editors": {},
+  "deny_tools": {},
+  "custom": {
+    "build_dirs": [
+      "node_modules",
+      "dist",
+      "coverage",
+      "test-results",
+      "playwright-report",
+      ".vite"
+    ],
+    "forbidden_packages": [
+      "three",
+      "@react-three/",
+      "pixi.js",
+      "@pixi/",
+      "babylonjs",
+      "@babylonjs/",
+      "tone",
+      "phaser",
+      "playcanvas",
+      "@playcanvas/",
+      "howler",
+      "cannon",
+      "cannon-es",
+      "ammo.js",
+      "matter-js",
+      "planck",
+      "planck-js",
+      "unity-webgl",
+      "react-unity-webgl",
+      "godot"
+    ]
+  },
+  "roles": {
+    "manager": {
+      "zones": [
+        "docs/tasks",
+        "docs/SPEC.md"
+      ],
+      "mcp": [],
+      "prompt": [
+        ".claude/crew/roles/manager.md"
+      ],
+      "powers": [
+        "release_any_lock",
+        "set_ready",
+        "set_done"
+      ],
+      "effort": "medium"
+    },
+    "harness": {
+      "zones": [
+        "CLAUDE.md",
+        "AGENTS.md",
+        ".gitignore",
+        ".gitattributes",
+        ".claude",
+        ".agents",
+        ".codex",
+        "docs/superpowers"
+      ],
+      "mcp": [],
+      "prompt": [
+        ".claude/crew/roles/harness.md"
+      ],
+      "powers": [
+        "auto_memory"
+      ],
+      "effort": "xhigh"
+    },
+    "core": {
+      "zones": [
+        "packages/cartridge-core",
+        "tools",
+        "docs/architecture",
+        "package.json",
+        "package-lock.json",
+        "tsconfig.json",
+        "tsconfig.base.json",
+        "vitest.config.ts",
+        "vitest.workspace.ts",
+        "eslint.config.js",
+        ".prettierrc",
+        ".prettierignore",
+        ".editorconfig",
+        ".npmrc",
+        ".nvmrc"
+      ],
+      "mcp": [],
+      "prompt": [
+        ".claude/crew/roles/core.md"
+      ],
+      "effort": "xhigh"
+    },
+    "prockit": {
+      "zones": [
+        "packages/proc-kit",
+        "games/lamplight-pursuit/src/render",
+        "games/solar-cantilever/src/render",
+        "docs/proc"
+      ],
+      "mcp": [],
+      "prompt": [
+        ".claude/crew/roles/prockit.md"
+      ],
+      "effort": "xhigh"
+    },
+    "lamplight": {
+      "zones": [
+        "games/lamplight-pursuit"
+      ],
+      "mcp": [],
+      "prompt": [
+        ".claude/crew/roles/lamplight.md"
+      ],
+      "effort": "high"
+    },
+    "solar": {
+      "zones": [
+        "games/solar-cantilever"
+      ],
+      "mcp": [],
+      "prompt": [
+        ".claude/crew/roles/solar.md"
+      ],
+      "effort": "xhigh"
+    },
+    "player": {
+      "zones": [
+        "packages/web-player",
+        "tests/e2e",
+        ".github",
+        "showcase",
+        "README.md",
+        "docs/qa",
+        "playwright.config.ts"
+      ],
+      "mcp": [],
+      "prompt": [
+        ".claude/crew/roles/player.md"
+      ],
+      "effort": "high"
+    }
+  }
+}

@@ -1,0 +1,93 @@
+{
+  "agents": {
+    "manager": {
+      "room": "Продюсерская",
+      "hat": "crown",
+      "item": "plan"
+    },
+    "harness": {
+      "room": "Продюсерская",
+      "hat": "hardhat",
+      "item": "gear"
+    },
+    "core": {
+      "room": "Ядро формата",
+      "hat": "glasses",
+      "item": "chip"
+    },
+    "prockit": {
+      "room": "Графика и звук",
+      "hat": "phones",
+      "item": "brush"
+    },
+    "lamplight": {
+      "room": "Игры",
+      "hat": "lamp",
+      "item": "orb"
+    },
+    "solar": {
+      "room": "Игры",
+      "hat": "visor",
+      "item": "cube"
+    },
+    "player": {
+      "room": "Витрина и QA",
+      "hat": "detective",
+      "item": "magnify"
+    }
+  },
+  "harness": "harness",
+  "rooms": [
+    {
+      "decor": [
+        "meeting",
+        "whiteboard",
+        "coffee",
+        "trophies"
+      ],
+      "floor": "blue",
+      "name": "Продюсерская"
+    },
+    {
+      "decor": [
+        "server",
+        "bookshelf",
+        "coffee",
+        "duck"
+      ],
+      "floor": "slate",
+      "name": "Ядро формата"
+    },
+    {
+      "decor": [
+        "easel",
+        "guitar",
+        "drums",
+        "monstera"
+      ],
+      "floor": "green",
+      "name": "Графика и звук"
+    },
+    {
+      "decor": [
+        "arcade",
+        "pizza",
+        "whiteboard",
+        "cat"
+      ],
+      "floor": "violet",
+      "name": "Игры"
+    },
+    {
+      "decor": [
+        "bugboard",
+        "printer3d",
+        "robovac",
+        "cooler"
+      ],
+      "floor": "wood",
+      "name": "Витрина и QA"
+    }
+  ],
+  "version": 1
+}

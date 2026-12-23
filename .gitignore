@@ -1,0 +1,39 @@
+# Node / сборка
+node_modules/
+dist/
+coverage/
+test-results/
+playwright-report/
+blob-report/
+.vite/
+*.tsbuildinfo
+*.log
+.env
+.env.*
+
+# Скриншоты и замеры ролей (песочница коммитится, снимки — нет)
+/sandbox/*/shots/
+/tmp/
+
+# IDE и ОС
+.vscode/
+.idea/
+.vs/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Claude Code local configuration (crew config in .claude/crew is committed)
+.claude/settings.local.json
+
+# crew (machine-local state)
+.claude/crew/local.json
+.claude/crew/local.agy.json
+.claude/crew/local.codex.json
+.claude/crew/state/
+.claude/crew/locks/
+.agents/hooks.json
+.agents/mcp_config.json
+.codex/hooks.json
+.codex/config.toml
+__pycache__/

@@ -1,0 +1,22 @@
+{
+  "project": "Demo",
+  "lang": "ru",
+  "ttl_seconds": 600,
+  "always_denied_dirs": ["game/Saved"],
+  "denied_suffixes": [".meta"],
+  "companion_suffix": ".meta",
+  "shared_paths": ["docs/inbox"],
+  "sandbox": "sandbox",
+  "plans": "docs/plans",
+  "private_read": {"paths": ["refs/private"], "readers": ["backend"]},
+  "editors": {
+    "engine": {"mcp_prefix": "engine", "project_path": "game", "readonly_tools": ["read_log", "get_state"], "ignore_dirs": ["Saved", "Logs"]}
+  },
+  "deny_tools": {"mcp__engine__run_code": ["backend"]},
+  "roles": {
+    "manager": {"zones": ["docs/tasks"], "mcp": [], "prompt": [".claude/crew/roles/manager.md"]},
+    "harness": {"zones": ["CLAUDE.md", ".claude", ".gitignore"], "mcp": [], "prompt": [".claude/crew/roles/harness.md"]},
+    "backend": {"zones": ["server", "game/Source/Server"], "mcp": ["engine"], "prompt": [".claude/crew/roles/backend.md"]},
+    "frontend": {"zones": ["web", "game/Content/UI"], "mcp": ["engine"], "prompt": [".claude/crew/roles/frontend.md"]}
+  }
+}

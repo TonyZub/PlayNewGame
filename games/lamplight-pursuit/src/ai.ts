@@ -132,9 +132,9 @@ export function replanStalker(state: WorldState, graph: NavGraph, stalker: Stalk
 }
 
 /**
- * Расставляет 4 преследователей в витринном стартовом кадре:
- * #0 пойман лучом фонаря в середине прыжка через провал с левого яруса!
- * #1 карабкается снизу слева, #2 обходит по верхней правой балке, #3 караулит справа.
+ * Расставляет 4 преследователей на безопасной дистанции для стартового стоп-кадра:
+ * у игрока есть 2–3+ секунды освоиться после закрытия меню, при этом в кадре 960x540
+ * читаются угроза вдали за провалом, бирюзовые глаза и вертикальная глубина шахты.
  */
 export function setupShowcaseStalkers(state: WorldState, graph: NavGraph): void {
   const configs: Array<{
@@ -147,54 +147,59 @@ export function setupShowcaseStalkers(state: WorldState, graph: NavGraph): void 
     blindness: number;
     tailDx: number;
     tailDy: number;
+    repathDelay: number;
   }> = [
-    // #0 — В ПРЫЖКЕ через провал с левого уступа (x ~ 580 -> 826), пойман лучом!
+    // #0 — по ту сторону провала на правом разрушенном ярусе (вдали в свете фонаря)
     {
-      x: 598,
-      y: 1068,
-      vx: 205,
-      vy: -130,
-      facing: 1,
-      mode: STALKER_JUMP,
-      blindness: 0.24,
-      tailDx: -1,
-      tailDy: 0.45,
-    },
-    // #1 — на нижнем левом ярусе, карабкается к центру
-    {
-      x: 410,
-      y: 1274,
-      vx: 145,
-      vy: 0,
-      facing: 1,
-      mode: STALKER_CHASE,
-      blindness: 0,
-      tailDx: -1,
-      tailDy: 0.1,
-    },
-    // #2 — фланговый преследователь на верхней правой платформе
-    {
-      x: 980,
-      y: 928,
-      vx: -135,
+      x: 1005,
+      y: 1088,
+      vx: 0,
       vy: 0,
       facing: -1,
       mode: STALKER_CHASE,
-      blindness: 0,
+      blindness: 0.14,
       tailDx: 1,
       tailDy: 0.15,
+      repathDelay: 0.45,
     },
-    // #3 — преследователь на нижне-правом ярусе, заходит снизу справа
+    // #1 — на нижне-правом ярусе в тенях
     {
-      x: 1030,
+      x: 970,
       y: 1259,
-      vx: -125,
+      vx: 0,
       vy: 0,
       facing: -1,
       mode: STALKER_CHASE,
       blindness: 0,
       tailDx: 1,
+      tailDy: 0.1,
+      repathDelay: 0.55,
+    },
+    // #2 — фланговый преследователь на верхнем правом ярусе
+    {
+      x: 1030,
+      y: 928,
+      vx: 0,
+      vy: 0,
+      facing: -1,
+      mode: STALKER_CHASE,
+      blindness: 0,
+      tailDx: 1,
+      tailDy: 0.12,
+      repathDelay: 0.65,
+    },
+    // #3 — глубоко в нижней галерее под провалом (поднимается снизу в ходе погони)
+    {
+      x: 520,
+      y: 1414,
+      vx: 0,
+      vy: 0,
+      facing: 1,
+      mode: STALKER_CHASE,
+      blindness: 0,
+      tailDx: -1,
       tailDy: 0.08,
+      repathDelay: 0.75,
     },
   ];
 
@@ -211,39 +216,18 @@ export function setupShowcaseStalkers(state: WorldState, graph: NavGraph): void 
     s.mode = cfg.mode;
     s.blindness = snapFixed(cfg.blindness, 0, 1, 8);
     s.hissCooldown = 0;
-    s.repathTimer = snapFixed(0.15 + i * 0.08, 0, 1, 8);
+    s.repathTimer = snapFixed(cfg.repathDelay, 0, 1, 8);
     s.currentNode = findNearestNavNode(graph, s.x, s.y);
     s.activeEdge = -1;
+    s.jumpT = 0;
+    s.jumpDuration = 0;
+    s.jumpStartX = 0;
+    s.jumpStartY = 0;
+    s.jumpEndX = 0;
+    s.jumpEndY = 0;
+    s.jumpApexY = 0;
 
     replanStalker(state, graph, s);
-
-    if (i === 0) {
-      // Настраиваем точную параболическую дугу прыжка через центральный провал
-      const fromNode = findNearestNavNode(graph, 575, 1108);
-      const toNode = findNearestNavNode(graph, 830, 1088);
-      const a = graph.nodes[fromNode];
-      const b = graph.nodes[toNode];
-      s.mode = STALKER_JUMP;
-      s.currentNode = fromNode;
-      s.targetNode = toNode;
-      s.activeEdge = findEdgeBetween(graph, fromNode, toNode);
-      s.jumpStartX = a.x;
-      s.jumpStartY = a.y;
-      s.jumpEndX = b.x;
-      s.jumpEndY = b.y;
-      s.jumpApexY = Math.fround(Math.min(a.y, b.y) - 82);
-      s.jumpDuration = Math.fround(0.68);
-      s.jumpT = Math.fround(0.11);
-      // Позиция на дуге в момент t = jumpT / jumpDuration
-      const u = s.jumpT / s.jumpDuration;
-      const lift = Math.max(0, Math.min(a.y, b.y) - s.jumpApexY);
-      s.x = Math.fround(a.x + (b.x - a.x) * u);
-      s.y = Math.fround(a.y + (b.y - a.y) * u - 4 * lift * u * (1 - u));
-      s.prevX = s.x;
-      s.prevY = s.y;
-      writePathToStalker(s, [fromNode, toNode]);
-    }
-
     resetStalkerVerlet(s, cfg.tailDx, cfg.tailDy);
   }
 }

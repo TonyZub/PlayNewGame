@@ -3,13 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createGame, type LamplightRenderFrame, type LamplightRenderer } from './index';
 import { buildMineLevel } from './level';
 import { buildMineNavGraph, findNavPath, findNearestNavNode } from './nav-adapter';
-import {
-  OUTCOME_CAUGHT,
-  OUTCOME_PLAYING,
-  OUTCOME_WON,
-  STALKER_BLINDED,
-  STALKER_JUMP,
-} from './render-types';
+import { OUTCOME_CAUGHT, OUTCOME_PLAYING, OUTCOME_WON, STALKER_BLINDED } from './render-types';
 import { createWorldState } from './state';
 import { createLamplightAudio, createNoopAudio } from './audio-adapter';
 import { stepHero } from './physics';
@@ -48,7 +42,7 @@ function createCaptureRenderer(): {
 }
 
 describe('Lamplight Pursuit — showcase, physics, AI, and deterministic serialization', () => {
-  it('initializes showcase default freeze-frame with hero mid-leap and stalker #0 jumping in lantern beam', () => {
+  it('initializes safe grounded start with distant stalkers, English tutorial, and 3s breathing room', () => {
     const cap = createCaptureRenderer();
     const game = createGame({ renderer: cap.renderer });
     game.init({} as HTMLCanvasElement, null);
@@ -61,15 +55,26 @@ describe('Lamplight Pursuit — showcase, physics, AI, and deterministic seriali
 
     expect(game.meta.id).toBe('lamplight-pursuit');
     expect(game.meta.resolution).toEqual([960, 540]);
-    expect(frame.hero.onGround).toBe(false);
-    expect(frame.hero.vx).toBeGreaterThan(150);
-    expect(frame.hero.oil).toBeGreaterThan(0.5);
+    expect(game.meta.controlsHint).toContain('R: Restart');
+    expect(game.meta.controlsHint).toContain('F9');
+    expect(game.meta.tutorial).toBeTruthy();
+    const tutorialLines = (game.meta.tutorial ?? '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    expect(tutorialLines.length).toBe(3);
+
+    // Герой устойчиво стоит на стартовой платформе с полным запасом масла
+    expect(frame.hero.onGround).toBe(true);
+    expect(frame.hero.vx).toBe(0);
+    expect(frame.hero.vy).toBe(0);
+    expect(frame.hero.oil).toBeGreaterThan(0.9);
     expect(frame.stalkers.length).toBe(4);
-    expect(frame.stalkers[0].mode).toBe(STALKER_JUMP);
     expect(frame.stalkers[0].tailPoints.length).toBe(12);
     expect(frame.stalkers[0].limbPoints.length).toBe(8);
+    expect(game.getStatusOverlay?.()).toBeNull();
 
-    // Герой и преследователь #0 в пределах видимого окна 960x540
+    // Герой и дальний преследователь #0 читаемы в окне 960x540
     const heroScreenX = frame.hero.x - frame.cameraX;
     const heroScreenY = frame.hero.y - frame.cameraY;
     expect(heroScreenX).toBeGreaterThan(80);
@@ -83,6 +88,58 @@ describe('Lamplight Pursuit — showcase, physics, AI, and deterministic seriali
     expect(s0ScreenX).toBeLessThan(920);
     expect(s0ScreenY).toBeGreaterThan(40);
     expect(s0ScreenY).toBeLessThan(500);
+
+    // Все хищники стартуют на безопасной дистанции (> 300 px)
+    for (const st of frame.stalkers) {
+      expect(Math.hypot(st.x - frame.hero.x, st.y - frame.hero.y)).toBeGreaterThan(300);
+    }
+
+    // Без ввода игрок стоит на платформе и гарантированно выживает минимум 3 секунды (180 тиков)
+    const idle = makeInput([]);
+    for (let t = 0; t < 180; t++) {
+      game.step(FIXED_DT, idle);
+    }
+    game.render(0);
+    const after3s = cap.lastFrame();
+    expect(after3s).not.toBeNull();
+    expect(after3s?.outcome).toBe(OUTCOME_PLAYING);
+    expect(after3s?.hero.onGround).toBe(true);
+    expect(game.getStatusOverlay?.()).toBeNull();
+  });
+
+  it('returns proper getStatusOverlay() on Game Over, Victory, and resets cleanly on restart', () => {
+    const game = createGame();
+    game.loadDefaultState();
+    expect(game.getStatusOverlay?.()).toBeNull();
+
+    // Имитируем проигрыш (OUTCOME_CAUGHT) через сериализованное состояние
+    const caughtState = createWorldState();
+    caughtState.outcome = OUTCOME_CAUGHT;
+    game.deserializeState(serializeWorld(caughtState));
+    expect(game.getStatusOverlay?.()).toEqual({
+      title: 'Caught in the Dark',
+      subtitle: 'A shadow stalker reached you. Aim your lantern to hold them back.',
+      actionLabel: 'Restart (R)',
+    });
+
+    // Рестарт по KeyR возвращает в активную игру и очищает оверлей
+    game.step(FIXED_DT, makeInput(['KeyR']));
+    expect(game.getStatusOverlay?.()).toBeNull();
+
+    // Имитируем победу (OUTCOME_WON)
+    const wonState = createWorldState();
+    wonState.outcome = OUTCOME_WON;
+    wonState.beaconLit = 1;
+    game.deserializeState(serializeWorld(wonState));
+    expect(game.getStatusOverlay?.()).toEqual({
+      title: 'Beacon Lit!',
+      subtitle: 'You escaped the mine.',
+      actionLabel: 'Play Again (R)',
+    });
+
+    // loadDefaultState() (вызывается кнопкой Restart / KeyR в runtime.ts) сбрасывает оверлей
+    game.loadDefaultState();
+    expect(game.getStatusOverlay?.()).toBeNull();
   });
 
   it('builds a connected nav2d platform graph and finds jump/fall paths across mine tiers', () => {

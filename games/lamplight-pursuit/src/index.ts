@@ -3,7 +3,12 @@
  * Реализует контракт CartridgeGame (@playnewgame/cartridge-core).
  */
 
-import type { CartridgeGame, CartridgeMeta, InputSnapshot } from '@playnewgame/cartridge-core';
+import type {
+  CartridgeGame,
+  CartridgeMeta,
+  CartridgeStatusOverlay,
+  InputSnapshot,
+} from '@playnewgame/cartridge-core';
 import { replanStalker, setupShowcaseStalkers, stepStalkers } from './ai';
 import { createLamplightAudio, createNoopAudio, type GameAudio } from './audio-adapter';
 import {
@@ -21,7 +26,9 @@ import { buildMineNavGraph, buildNavDebugOverlay, type NavGraph } from './nav-ad
 import { createLamplightRenderer } from './render';
 import { getLanternOrigin, getLanternParams, stepCamera, stepHero } from './physics';
 import {
+  OUTCOME_CAUGHT,
   OUTCOME_PLAYING,
+  OUTCOME_WON,
   type LamplightRenderFrame,
   type LamplightRenderer,
   type RenderFlask,
@@ -53,7 +60,12 @@ export function createGame(options?: LamplightGameOptions): CartridgeGame {
     version: STATE_VERSION,
     resolution: [VIEW_WIDTH, VIEW_HEIGHT],
     controlsHint:
-      'A/D: Run • Space/W: Jump & Wall-Jump • Mouse: Aim Lantern • LMB/Shift: Focus • R: Reset • F9: Snap',
+      'A/D or Arrows: Move · W/Space: Jump & Wall-Jump · Mouse: Aim Lantern · R: Restart · F9: Save .png',
+    tutorial: [
+      'Reach the Signal Beacon at the top of the vertical mine shaft to escape.',
+      'Aim your lantern with the mouse (hold LMB/Shift to focus) to repel shadow stalkers and burn barricades — collect oil flasks to keep the flame alive.',
+      'Press R to restart anytime, or F9 to save this exact moment as a new playable .png.',
+    ].join('\n'),
   };
 
   const state: WorldState = createWorldState(DEFAULT_LAYOUT_SEED);
@@ -113,42 +125,42 @@ export function createGame(options?: LamplightGameOptions): CartridgeGame {
   };
 
   const loadShowcaseDefault = (): void => {
-    state.tick = 180;
+    state.tick = 0;
     state.rng.state = DEFAULT_RNG_SEED;
     state.outcome = OUTCOME_PLAYING;
     state.beaconLit = 0;
     state.flaskMask = 0;
     state.barricadeIntact.fill(1);
 
-    // Витринный стоп-кадр: герой в середине длинного прыжка над провалом яруса 3,
-    // луч фонаря направлен назад-вниз на прыгающего преследователя #0
+    // Безопасный и выразительный старт: герой устойчиво стоит на левом разрушенном ярусе (y = 1124),
+    // луч фонаря режет провал вправо, подсвечивая колбу масла и теневого хищника вдалеке на том берегу
     const h = state.hero;
-    h.x = Math.fround(735);
-    h.y = Math.fround(1005);
+    h.x = Math.fround(455);
+    h.y = Math.fround(1124 - HERO_HALF_H);
     h.prevX = h.x;
     h.prevY = h.y;
-    h.vx = Math.fround(245);
-    h.vy = Math.fround(-95);
+    h.vx = 0;
+    h.vy = 0;
     h.facing = 1;
-    h.onGround = false;
+    h.onGround = true;
     h.wallSlide = 0;
     h.jumpHeldPrev = false;
     h.coyoteTimer = 0;
     h.jumpBufferTimer = 0;
     h.wallJumpLockTimer = 0;
-    h.runPhase = snapFixed(0.35, 0, 1, 10);
+    h.runPhase = 0;
     h.stepSoundAcc = 0;
-    h.lanternAngle = snapFixed(2.61, -Math.PI, Math.PI, 11); // ~150 deg: назад-вниз прямо на прыгающего преследователя #0
-    h.lanternFocused = true;
-    h.oil = snapFixed(0.84, 0, 1, 12);
-    h.flicker = snapFixed(0.95, 0, 1, 8);
+    h.lanternAngle = snapFixed(-0.04, -Math.PI, Math.PI, 11); // луч через провал на правый ярус и хищника
+    h.lanternFocused = false;
+    h.oil = snapFixed(0.95, 0, 1, 12);
+    h.flicker = snapFixed(0.96, 0, 1, 8);
     h.pointerAimActive = false;
     h.lastPointerX = snapFixed(0.5, 0, 1, 12);
     h.lastPointerY = snapFixed(0.5, 0, 1, 12);
 
-    // Камера выстроена так, чтобы провал, герой, луч, преследователи и колба на правом уступе были в кадре 960x540
-    state.camera.x = Math.fround(240);
-    state.camera.y = Math.fround(820);
+    // Камера 960x540: герой на левой трети на твёрдом ярусе, провал в центре, колба и хищники справа
+    state.camera.x = Math.fround(160);
+    state.camera.y = Math.fround(825);
     state.camera.prevX = state.camera.x;
     state.camera.prevY = state.camera.y;
 
@@ -306,6 +318,24 @@ export function createGame(options?: LamplightGameOptions): CartridgeGame {
         VIEW_HEIGHT,
         state.stalkers,
       );
+    },
+
+    getStatusOverlay(): CartridgeStatusOverlay | null {
+      if (state.outcome === OUTCOME_CAUGHT) {
+        return {
+          title: 'Caught in the Dark',
+          subtitle: 'A shadow stalker reached you. Aim your lantern to hold them back.',
+          actionLabel: 'Restart (R)',
+        };
+      }
+      if (state.outcome === OUTCOME_WON) {
+        return {
+          title: 'Beacon Lit!',
+          subtitle: 'You escaped the mine.',
+          actionLabel: 'Play Again (R)',
+        };
+      }
+      return null;
     },
   };
 }

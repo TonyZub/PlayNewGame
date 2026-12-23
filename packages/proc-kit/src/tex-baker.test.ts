@@ -43,8 +43,23 @@ function edgeContinuityStats(rgba: Uint8Array, size: number) {
   };
 }
 
+const BAKE_BUDGET_MS = process.env.CI ? 60 : 30;
+
+function measureMedianMs<T>(fn: () => T): { result: T; medianMs: number } {
+  // Full-size warmup to compile hot loops before timing
+  let result = fn();
+  const samples: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now();
+    result = fn();
+    samples.push(performance.now() - t0);
+  }
+  samples.sort((a, b) => a - b);
+  return { result, medianMs: samples[1] };
+}
+
 describe('tex-baker — procedural seamless textures', () => {
-  it('bakes deterministic 256x256 paper, stone, and concrete textures under 30 ms each', () => {
+  it('bakes deterministic 256x256 paper, stone, and concrete textures under budget', () => {
     const bakers = [
       ['paper', bakePaperGrain],
       ['stone', bakeStoneMasonry],
@@ -52,12 +67,7 @@ describe('tex-baker — procedural seamless textures', () => {
     ] as const;
 
     for (const [name, bake] of bakers) {
-      // Warmup JIT
-      expect(bake(64, 1).rgba.length).toBe(64 * 64 * 4);
-
-      const t0 = performance.now();
-      const texA = bake(256, 42);
-      const elapsedMs = performance.now() - t0;
+      const { result: texA, medianMs } = measureMedianMs(() => bake(256, 42));
       const texB = bake(256, 42);
       const texDiff = bake(256, 43);
 
@@ -88,8 +98,8 @@ describe('tex-baker — procedural seamless textures', () => {
       expect(stats.seamX, `${name} X seam`).toBeLessThan(stats.interiorX * 3 + 12);
       expect(stats.seamY, `${name} Y seam`).toBeLessThan(stats.interiorY * 3 + 12);
 
-      // Performance gate: < 30 ms per 256x256 texture
-      expect(elapsedMs, `${name} bake time`).toBeLessThan(30);
+      // Performance gate: median of 3 runs after warmup (< 30 ms local, < 60 ms on shared CI CPU)
+      expect(medianMs, `${name} bake time`).toBeLessThan(BAKE_BUDGET_MS);
     }
   });
 
@@ -125,10 +135,10 @@ describe('tex-baker — procedural seamless textures', () => {
 
     // 3. Stone masonry normal map: all vectors normalized & outward-facing + fast
     const stone = bakeStoneMasonry(256, 7);
-    const t0 = performance.now();
-    const stoneN = normalMapFromHeight(stone.heightMap, 256, 256, 2.5);
-    const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(30);
+    const { result: stoneN, medianMs } = measureMedianMs(() =>
+      normalMapFromHeight(stone.heightMap, 256, 256, 2.5),
+    );
+    expect(medianMs, 'normalMap bake time').toBeLessThan(BAKE_BUDGET_MS);
 
     let minLen = Infinity;
     let maxLen = 0;

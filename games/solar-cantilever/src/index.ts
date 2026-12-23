@@ -5,7 +5,12 @@
  * орбитальная камера, аудио-синтез и побитовая сериализация состояния.
  */
 
-import type { CartridgeGame, CartridgeMeta, InputSnapshot } from '@playnewgame/cartridge-core';
+import type {
+  CartridgeGame,
+  CartridgeMeta,
+  CartridgeStatusOverlay,
+  InputSnapshot,
+} from '@playnewgame/cartridge-core';
 import { createSolarAudio, type SolarAudio } from './audio';
 import { getLevelConfig, RESOLUTION_HEIGHT, RESOLUTION_WIDTH } from './levels';
 import { generateLevelMeshes, generateLevelSpecificMeshes } from './meshes';
@@ -27,7 +32,12 @@ export function createGame(options?: CreateSolarGameOptions): CartridgeGame {
     version: SOLAR_STATE_VERSION,
     resolution: [RESOLUTION_WIDTH, RESOLUTION_HEIGHT],
     controlsHint:
-      'Drag/Click blocks & pans: balance • Drag sky/WASD: orbit • 1/2 (Q/E): stoppers • R: reset • N: next • F9: Snap',
+      'Click pans / drag blocks: balance • 1/2 (Q/E): stoppers • Drag sky / WASD: orbit • R: Restart • F9: Save .png',
+    tutorial: [
+      'Goal: Balance the concrete cantilever to guide the brass sphere into the glowing cyan prism.',
+      'Controls: Click side pans or drag terracotta counterweights to shift weight; press 1/2 (Q/E) for hydraulic stoppers; drag sky or use WASD/scroll to orbit.',
+      'Save & Restart: Press R anytime to restart the tower, or F9 (Snap) to save this exact moment into a new .png cartridge.',
+    ].join('\n'),
   };
 
   let state: SolarState = createInitialState(0);
@@ -91,6 +101,24 @@ export function createGame(options?: CreateSolarGameOptions): CartridgeGame {
 
     getDebugOverlayGeometry(): Float32Array {
       return buildDebugOverlayGeometry(state);
+    },
+
+    getStatusOverlay(): CartridgeStatusOverlay | null {
+      if (state.status === 'lost') {
+        return {
+          title: 'Ball Lost at Sea',
+          subtitle: 'Balance the counterweights to guide the brass sphere to the prism.',
+          actionLabel: 'Restart (R)',
+        };
+      }
+      if (state.status === 'won') {
+        return {
+          title: 'Prism Reached!',
+          subtitle: 'Cantilever balanced.',
+          actionLabel: 'Play Again (R)',
+        };
+      }
+      return null;
     },
   };
 }

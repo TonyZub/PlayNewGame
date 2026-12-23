@@ -22,50 +22,67 @@ function makeInput(overrides?: Partial<InputSnapshot>): InputSnapshot {
 }
 
 describe('Solar Cantilever 3D physics and controls', () => {
-  it('starts in the showcase poster pose (~25 deg left tilt, falling right block with trail, rolling brass ball)', () => {
+  it('starts in a calm, balanced architectural pose with left hydraulic stopper engaged and brass ball at rest', () => {
     const state = createInitialState(0);
     const rollDeg = (state.roll * 180) / Math.PI;
-    expect(rollDeg).toBeCloseTo(25, 0);
+    expect(rollDeg).toBeGreaterThan(3);
+    expect(rollDeg).toBeLessThan(8);
+    expect(state.stoppers[0].engaged).toBe(true);
+    expect(state.stoppers[0].extension).toBe(1);
     expect(state.blocks[0].mode).toBe('seated');
     expect(state.blocks[0].panIndex).toBe(0);
-    expect(state.blocks[1].mode).toBe('falling');
-    expect(state.blocks[1].pos[0]).toBeGreaterThan(2.5);
-    expect(state.blocks[1].pos[1]).toBeGreaterThan(7.0);
-    expect(state.blocks[1].vel[1]).toBeLessThan(-2.0);
-    expect(state.blocks[1].trail.length).toBeGreaterThanOrEqual(4);
+    expect(state.blocks[1].mode).toBe('seated');
+    expect(state.blocks[1].panIndex).toBe(3);
+    expect(state.blocks.filter((b) => b.mode === 'reserve').length).toBe(3);
     expect(state.ball.onDeck).toBe(true);
-    expect(state.ball.vel[0]).toBeLessThan(-1.0);
+    expect(Math.hypot(state.ball.vel[0], state.ball.vel[1], state.ball.vel[2])).toBe(0);
+
+    // 5 секунд бездействия (300 тиков): шар спокойно остаётся на дорожке, не падая в море
+    const idle = makeInput();
+    for (let i = 0; i < 300; i++) {
+      stepSolarPhysics(state, FIXED_DT, idle);
+    }
+    expect(state.status).toBe('playing');
+    expect(state.ball.onDeck).toBe(true);
+    expect(state.ball.inWater).toBe(false);
   });
 
-  it('lands the showcase falling counterweight onto right pan #2 and imparts a rightward impulse', () => {
+  it('drops a counterweight onto right pan #2 with a trail and imparts a rightward impact impulse', () => {
     const state = createInitialState(0);
-    const input = makeInput();
     const collected: SoundEvent[] = [];
-    let landedTick = -1;
 
-    for (let i = 0; i < 60; i++) {
-      const evs = stepSolarPhysics(state, FIXED_DT, input);
+    // Сбрасываем резервный противовес на правую ближнюю чашу (Digit5 -> pan 2)
+    collected.push(
+      ...stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Digit5']) })),
+    );
+    const fallingBlock = state.blocks.find((b) => b.mode === 'falling');
+    expect(fallingBlock).toBeDefined();
+
+    let landedTick = -1;
+    for (let i = 1; i < 70; i++) {
+      const evs = stepSolarPhysics(state, FIXED_DT, makeInput());
       collected.push(...evs);
-      if (landedTick < 0 && state.blocks[1].mode === 'seated') {
+      if (landedTick < 0 && fallingBlock && fallingBlock.mode === 'seated') {
         landedTick = i;
       }
     }
 
     expect(landedTick).toBeGreaterThan(5);
-    expect(landedTick).toBeLessThan(45);
-    expect(state.blocks[1].panIndex).toBe(2);
+    expect(landedTick).toBeLessThan(55);
+    expect(fallingBlock?.panIndex).toBe(2);
     expect(collected.some((e) => e.type === 'impact')).toBe(true);
   });
 
-  it('lets the brass ball drop through the bridge gap into the sea when left tilt is uncorrected', () => {
+  it('lets the brass ball drop through the bridge gap into the sea when left stopper is released and left side is weighted', () => {
     const state = createInitialState(0);
-    // Сбрасываем дополнительный груз на левую чашу 1, чтобы гарантированно перевесить влево
-    const dropLeft = makeInput({ keysDown: new Set(['Digit4']) });
-    stepSolarPhysics(state, FIXED_DT, dropLeft);
+    // Отключаем левый стопор (Digit1) и сбрасываем груз на левую чашу (Digit4)
+    stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Digit1', 'Digit4']) }));
+    stepSolarPhysics(state, FIXED_DT, makeInput());
+    stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Digit3']) }));
 
     const idle = makeInput();
     let splashed = false;
-    for (let i = 0; i < 240; i++) {
+    for (let i = 0; i < 300; i++) {
       const evs = stepSolarPhysics(state, FIXED_DT, idle);
       if (evs.some((e) => e.type === 'splash')) splashed = true;
       if (state.status === 'lost') break;
@@ -75,33 +92,27 @@ describe('Solar Cantilever 3D physics and controls', () => {
     expect(state.ball.inWater).toBe(true);
     expect(splashed).toBe(true);
     expect(state.splashes.length).toBeGreaterThan(0);
+
+    // Статус 'lost' не сбрасывается сам по себе — ждёт явного Restart (R)
+    for (let i = 0; i < 180; i++) {
+      stepSolarPhysics(state, FIXED_DT, idle);
+    }
+    expect(state.status).toBe('lost');
   });
 
-  it('allows balancing right with hydraulic stopper and counterweights to guide the brass ball into the prism', () => {
+  it('allows balancing right with counterweights to guide the brass ball cleanly into the prism', () => {
     const state = createInitialState(0);
     const allEvents: SoundEvent[] = [];
 
-    // Тик 0: включаем левый гидравлический стопор и сбрасываем противовес на правую ближнюю чашу (Digit5)
+    // Сбрасываем противовесы на правые чаши (Digit5 -> pan 2, Digit6 -> pan 3)
     allEvents.push(
-      ...stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Digit1', 'Digit5']) })),
+      ...stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Digit5']) })),
     );
-    expect(state.stoppers[0].engaged).toBe(true);
-    expect(allEvents.some((e) => e.type === 'hydraulic')).toBe(true);
-
-    // Тик 5: добавляем противовес на правую дальнюю чашу (Digit6), чтобы выровнять pitch и наклонить башню вправо
-    for (let i = 1; i < 5; i++) {
+    for (let i = 1; i < 8; i++) {
       allEvents.push(...stepSolarPhysics(state, FIXED_DT, makeInput()));
     }
     allEvents.push(
       ...stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Digit6']) })),
-    );
-
-    // Тик 12: добавляем ещё один груз на правую чашу 2 для уверенного крена к призме
-    for (let i = 6; i < 12; i++) {
-      allEvents.push(...stepSolarPhysics(state, FIXED_DT, makeInput()));
-    }
-    allEvents.push(
-      ...stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Digit5']) })),
     );
 
     // Ждём до 8 секунд, пока консоль наклонится вправо и шар докатится до призмы
@@ -137,12 +148,12 @@ describe('Solar Cantilever 3D physics and controls', () => {
     expect(state.camera.distance).toBeGreaterThanOrEqual(CAMERA_MIN_DISTANCE);
     expect(state.camera.distance).toBeLessThanOrEqual(CAMERA_MAX_DISTANCE);
 
-    // Проецируем правую дальнюю чашу (pan 3) на экран и кликаем ЛКМ прямо по ней
+    // Проецируем пустую правую ближнюю чашу (pan 2) на экран и кликаем ЛКМ прямо по ней
     const level = getLevelConfig(0);
-    const pan3World: Vec3Tuple = [0, 0, 0];
+    const pan2World: Vec3Tuple = [0, 0, 0];
     cantileverLocalToWorld(
-      pan3World,
-      level.pans[3].localPos,
+      pan2World,
+      level.pans[2].localPos,
       state.roll,
       state.pitch,
       level.pivotY,
@@ -152,7 +163,7 @@ describe('Solar Cantilever 3D physics and controls', () => {
       state.camera.elevation,
       state.camera.distance,
     );
-    const screenPt = projectWorldToScreen(pan3World, cam.viewProj);
+    const screenPt = projectWorldToScreen(pan2World, cam.viewProj);
     expect(screenPt).not.toBeNull();
     if (!screenPt) return;
 
@@ -167,13 +178,15 @@ describe('Solar Cantilever 3D physics and controls', () => {
     expect(fallingAfter).toBe(fallingBefore + 1);
   });
 
-  it('stays numerically stable (zero NaN/Infinity) over 300 ticks across all 3 levels', () => {
+  it('stays numerically stable and never loses the ball during 300 idle ticks across all 3 levels', () => {
     for (const level of LEVELS) {
       const state = createInitialState(level.id);
       const idle = makeInput();
       for (let i = 0; i < 300; i++) {
         stepSolarPhysics(state, FIXED_DT, idle);
       }
+      expect(state.status).toBe('playing');
+      expect(state.ball.inWater).toBe(false);
       expect(Number.isFinite(state.roll)).toBe(true);
       expect(Number.isFinite(state.pitch)).toBe(true);
       expect(Number.isFinite(state.ball.pos[0])).toBe(true);

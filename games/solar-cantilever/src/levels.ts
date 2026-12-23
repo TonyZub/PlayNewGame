@@ -77,7 +77,7 @@ const DEFAULT_STOPPERS = [
     side: -1 as const,
     pierAnchor: [-1.45, 1.55, 0] as const,
     cantileverAnchor: [-2.35, -0.15, 0] as const,
-    limitAngle: 0.04,
+    limitAngle: 0.085,
     stiffness: 860,
     damping: 96,
   },
@@ -85,7 +85,7 @@ const DEFAULT_STOPPERS = [
     side: 1 as const,
     pierAnchor: [1.45, 1.55, 0] as const,
     cantileverAnchor: [2.35, -0.15, 0] as const,
-    limitAngle: -0.04,
+    limitAngle: -0.085,
     stiffness: 860,
     damping: 96,
   },
@@ -100,11 +100,10 @@ const DEFAULT_SUPPLY_SLOTS = [
 ] as const;
 
 /**
- * Уровень 0 («Солнечная арка») — витринный стартовый кадр из docs/SPEC.md §5:
- * - башня накренена на ~25° влево (roll = +0.4363 rad),
- * - слева на чаше лежит терракотовый блок, задающий крен,
- * - справа в воздухе падает оранжевый куб-противовес со шлейфом,
- * - латунный шар катится влево по наклонному желобу к разрыву моста.
+ * Уровень 0 («Солнечная арка») — устойчивый и выразительный архитектурный старт:
+ * - консоль держится на лёгком крене (~5.5° влево) при включённом левом гидравлическом стопоре,
+ * - латунный шар спокойно стоит на дорожке вдали от разрыва моста (есть время на первый ход),
+ * - терракотовые противовесы уравновешивают чаши и готовы на переднем причале.
  */
 const LEVEL_0: LevelConfig = {
   id: 0,
@@ -148,47 +147,41 @@ const LEVEL_0: LevelConfig = {
     radius: 0.72,
   },
   supplySlots: DEFAULT_SUPPLY_SLOTS,
-  initialRoll: 0.436332, // ровно +25.0° влево
-  initialPitch: 0.042,
-  initialRollVel: 0.055,
+  initialRoll: 0.098, // ~5.6° выразительный стартовый крен, устойчиво удерживаемый левым гидравлическим стопором
+  initialPitch: 0,
+  initialRollVel: 0,
   initialPitchVel: 0,
+  initialStoppers: [true, false],
   initialCamera: {
-    azimuth: 0.16,
+    azimuth: 0.2,
     elevation: 0.3,
-    distance: 18.2,
+    distance: 18.3,
   },
-  // Латунный шар катится влево по желобу прямо к разрыву моста (-1.85), оставляя ~1.1 с на перехват баланса
-  initialBallLocalPos: [0.55, 0.95 + BALL_RADIUS, 0.02],
-  initialBallLocalVel: [-1.25, 0, 0.02],
+  // Латунный шар спокойно стоит на желобе с запасом времени до первого хода игрока
+  initialBallLocalPos: [-0.35, 0.95 + BALL_RADIUS, 0],
+  initialBallLocalVel: [0, 0, 0],
   initialBlocks: [
-    // Блок 0: лежит на левой ближней чаше (создаёт крен 25°)
+    // Блок 0: стандартный противовес на левой ближней чаше
     {
       mode: 'seated',
       panIndex: 0,
       stackSlot: 0,
-      massClass: 1, // тяжёлый
+      massClass: 0,
       pos: [0, 0, 0], // пересчитывается точно по чаше при loadLevel
       vel: [0, 0, 0],
       angVel: [0, 0, 0],
       quat: [0, 0, 0, 1],
     },
-    // Блок 1: падает в воздухе справа над правой ближней чашей (витринный постер, чисто отделён от призмы!)
+    // Блок 1: парный стандартный противовес на правой дальней чаше (нулевой pitch, мягкая опора на левый стопор)
     {
-      mode: 'falling',
-      panIndex: -1,
+      mode: 'seated',
+      panIndex: 3,
       stackSlot: 0,
       massClass: 0,
-      pos: [2.78, 7.35, 2.02],
-      vel: [0.05, -4.1, -0.02],
-      angVel: [0.65, 0.4, -0.85],
-      quat: [0.14, 0.21, -0.18, 0.9502631],
-      trail: [
-        { x: 2.75, y: 8.85, z: 2.03, vy: -1.6 },
-        { x: 2.758, y: 8.52, z: 2.03, vy: -2.2 },
-        { x: 2.765, y: 8.2, z: 2.025, vy: -2.8 },
-        { x: 2.771, y: 7.88, z: 2.025, vy: -3.4 },
-        { x: 2.776, y: 7.58, z: 2.02, vy: -3.8 },
-      ],
+      pos: [0, 0, 0],
+      vel: [0, 0, 0],
+      angVel: [0, 0, 0],
+      quat: [0, 0, 0, 1],
     },
     // Блоки 2..4: резервные противовесы на причальной площадке у пирса
     {
@@ -270,17 +263,18 @@ const LEVEL_1: LevelConfig = {
     radius: 0.72,
   },
   supplySlots: DEFAULT_SUPPLY_SLOTS,
-  initialRoll: 0.26,
-  initialPitch: 0.14,
-  initialRollVel: 0.02,
+  initialRoll: 0.095,
+  initialPitch: 0,
+  initialRollVel: 0,
   initialPitchVel: 0,
+  initialStoppers: [true, false],
   initialCamera: {
-    azimuth: 0.38,
-    elevation: 0.42,
-    distance: 17.2,
+    azimuth: 0.34,
+    elevation: 0.4,
+    distance: 18.2,
   },
-  initialBallLocalPos: [-1.5, 0.95 + BALL_RADIUS, 0.72],
-  initialBallLocalVel: [-0.8, 0, 0],
+  initialBallLocalPos: [-1.15, 0.95 + BALL_RADIUS, 0],
+  initialBallLocalVel: [0, 0, 0],
   initialBlocks: [
     {
       mode: 'seated',
@@ -293,10 +287,20 @@ const LEVEL_1: LevelConfig = {
       quat: [0, 0, 0, 1],
     },
     {
+      mode: 'seated',
+      panIndex: 3,
+      stackSlot: 0,
+      massClass: 0,
+      pos: [0, 0, 0],
+      vel: [0, 0, 0],
+      angVel: [0, 0, 0],
+      quat: [0, 0, 0, 1],
+    },
+    {
       mode: 'reserve',
       panIndex: -1,
       stackSlot: 0,
-      massClass: 0,
+      massClass: 1,
       pos: DEFAULT_SUPPLY_SLOTS[0],
       vel: [0, 0, 0],
       angVel: [0, 0, 0],
@@ -306,7 +310,7 @@ const LEVEL_1: LevelConfig = {
       mode: 'reserve',
       panIndex: -1,
       stackSlot: 1,
-      massClass: 1,
+      massClass: 0,
       pos: DEFAULT_SUPPLY_SLOTS[1],
       vel: [0, 0, 0],
       angVel: [0, 0, 0],
@@ -316,18 +320,8 @@ const LEVEL_1: LevelConfig = {
       mode: 'reserve',
       panIndex: -1,
       stackSlot: 2,
-      massClass: 0,
-      pos: DEFAULT_SUPPLY_SLOTS[2],
-      vel: [0, 0, 0],
-      angVel: [0, 0, 0],
-      quat: [0, 0, 0, 1],
-    },
-    {
-      mode: 'reserve',
-      panIndex: -1,
-      stackSlot: 3,
       massClass: 2,
-      pos: DEFAULT_SUPPLY_SLOTS[3],
+      pos: DEFAULT_SUPPLY_SLOTS[2],
       vel: [0, 0, 0],
       angVel: [0, 0, 0],
       quat: [0, 0, 0, 1],
@@ -376,23 +370,24 @@ const LEVEL_2: LevelConfig = {
     radius: 0.68,
   },
   supplySlots: DEFAULT_SUPPLY_SLOTS,
-  initialRoll: 0.34,
-  initialPitch: 0.08,
-  initialRollVel: 0.04,
+  initialRoll: 0.095,
+  initialPitch: 0,
+  initialRollVel: 0,
   initialPitchVel: 0,
+  initialStoppers: [true, false],
   initialCamera: {
     azimuth: 0.24,
-    elevation: 0.36,
-    distance: 16.8,
+    elevation: 0.34,
+    distance: 18.2,
   },
-  initialBallLocalPos: [-1.7, 0.95 + BALL_RADIUS, 0.22],
-  initialBallLocalVel: [-1.6, 0, 0],
+  initialBallLocalPos: [-0.65, 0.95 + BALL_RADIUS, 0.1],
+  initialBallLocalVel: [0, 0, 0],
   initialBlocks: [
     {
       mode: 'seated',
       panIndex: 0,
       stackSlot: 0,
-      massClass: 1,
+      massClass: 0,
       pos: [0, 0, 0],
       vel: [0, 0, 0],
       angVel: [0, 0, 0],
@@ -402,7 +397,7 @@ const LEVEL_2: LevelConfig = {
       mode: 'seated',
       panIndex: 3,
       stackSlot: 0,
-      massClass: 2,
+      massClass: 0,
       pos: [0, 0, 0],
       vel: [0, 0, 0],
       angVel: [0, 0, 0],

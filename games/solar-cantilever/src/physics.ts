@@ -433,8 +433,16 @@ export function createInitialState(levelIndex = 0, seed = DEFAULT_SEED): SolarSt
     prevRoll: level.initialRoll,
     prevPitch: level.initialPitch,
     stoppers: [
-      { engaged: false, extension: 0, prevExtension: 0 },
-      { engaged: false, extension: 0, prevExtension: 0 },
+      {
+        engaged: level.initialStoppers[0],
+        extension: level.initialStoppers[0] ? 1 : 0,
+        prevExtension: level.initialStoppers[0] ? 1 : 0,
+      },
+      {
+        engaged: level.initialStoppers[1],
+        extension: level.initialStoppers[1] ? 1 : 0,
+        prevExtension: level.initialStoppers[1] ? 1 : 0,
+      },
     ],
     ball: {
       pos: ballWorldPos,
@@ -1173,9 +1181,9 @@ function stepPhysicsSubstep(
     const upW: Vec3Tuple = [0, 0, 0];
     cantileverLocalDirToWorld(upW, [0, 1, 0], state.roll, state.pitch);
     const gDotN = -GRAVITY * upW[1];
-    const gTanX = 0 - gDotN * upW[0];
+    const gTanX = -gDotN * upW[0];
     const gTanY = -GRAVITY - gDotN * upW[1];
-    const gTanZ = 0 - gDotN * upW[2];
+    const gTanZ = -gDotN * upW[2];
     const rotShare = (2 / 7) * dt;
     ball.vel[0] -= gTanX * rotShare;
     ball.vel[1] -= gTanY * rotShare;
@@ -1263,20 +1271,34 @@ function stepPhysicsSubstep(
       const ty = newRvy - nWorld[1] * vn2;
       const tz = newRvz - nWorld[2] * vn2;
 
-      // Сопротивление качению латунного шара по фактурному бетону
-      const rollDamp = Math.exp(-1.1 * dt);
-      ball.vel[0] = vDeckX + nWorld[0] * vn2 + tx * rollDamp;
-      ball.vel[1] = vDeckY + nWorld[1] * vn2 + ty * rollDamp;
-      ball.vel[2] = vDeckZ + nWorld[2] * vn2 + tz * rollDamp;
+      // Статическое трение покоя на фактурном бетоне (~6.5°):
+      // шар спокойно стоит при малом стартовом крене на стопоре, но сразу катится при перевесе грузов
+      const tanSpeed = Math.hypot(tx, ty, tz);
+      const slopeSin = Math.hypot(nWorld[0], nWorld[2]);
+      const slopeAccel = (5 / 7) * GRAVITY * slopeSin;
+      if (slopeAccel < 1.05 && tanSpeed < 0.18) {
+        ball.vel[0] = vDeckX + nWorld[0] * vn2;
+        ball.vel[1] = vDeckY + nWorld[1] * vn2;
+        ball.vel[2] = vDeckZ + nWorld[2] * vn2;
+        ball.angVel[0] *= 0.65;
+        ball.angVel[1] *= 0.65;
+        ball.angVel[2] *= 0.65;
+      } else {
+        // Сопротивление качению латунного шара по фактурному бетону
+        const rollDamp = Math.exp(-1.1 * dt);
+        ball.vel[0] = vDeckX + nWorld[0] * vn2 + tx * rollDamp;
+        ball.vel[1] = vDeckY + nWorld[1] * vn2 + ty * rollDamp;
+        ball.vel[2] = vDeckZ + nWorld[2] * vn2 + tz * rollDamp;
 
-      // Связь вращения шара без проскальзывания: ω = (n × v_t) / R
-      const targetWx = (nWorld[1] * tz - nWorld[2] * ty) / BALL_RADIUS;
-      const targetWy = (nWorld[2] * tx - nWorld[0] * tz) / BALL_RADIUS;
-      const targetWz = (nWorld[0] * ty - nWorld[1] * tx) / BALL_RADIUS;
-      const blend = Math.min(1, dt * 18);
-      ball.angVel[0] += (targetWx - ball.angVel[0]) * blend;
-      ball.angVel[1] += (targetWy - ball.angVel[1]) * blend;
-      ball.angVel[2] += (targetWz - ball.angVel[2]) * blend;
+        // Связь вращения шара без проскальзывания: ω = (n × v_t) / R
+        const targetWx = (nWorld[1] * tz - nWorld[2] * ty) / BALL_RADIUS;
+        const targetWy = (nWorld[2] * tx - nWorld[0] * tz) / BALL_RADIUS;
+        const targetWz = (nWorld[0] * ty - nWorld[1] * tx) / BALL_RADIUS;
+        const blend = Math.min(1, dt * 18);
+        ball.angVel[0] += (targetWx - ball.angVel[0]) * blend;
+        ball.angVel[1] += (targetWy - ball.angVel[1]) * blend;
+        ball.angVel[2] += (targetWz - ball.angVel[2]) * blend;
+      }
     }
   };
 
@@ -1419,11 +1441,8 @@ export function stepSolarPhysics(
     state.statusTimer = f32(state.statusTimer + dt);
     state.winGlow = f32(Math.min(1, state.winGlow + dt * 2.4));
   } else if (state.status === 'lost') {
+    // Сохраняем статус 'lost', чтобы баннер Game Over (#png-status) оставался до явного Restart (R)
     state.statusTimer = f32(state.statusTimer + dt);
-    if (state.statusTimer >= 2.2) {
-      resetStateToLevel(state, state.levelIndex);
-      return sounds;
-    }
   }
 
   state.rngState = rng.state;

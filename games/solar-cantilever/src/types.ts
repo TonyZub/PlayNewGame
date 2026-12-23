@@ -187,6 +187,8 @@ export interface LevelConfig {
   initialPitch: number;
   initialRollVel: number;
   initialPitchVel: number;
+  /** Стартовое состояние гидравлических стопоров [левый, правый]. */
+  initialStoppers: readonly [boolean, boolean];
   initialCamera: {
     azimuth: number;
     elevation: number;

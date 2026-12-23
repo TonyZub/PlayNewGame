@@ -18,7 +18,7 @@ import {
   snapFixed,
 } from './constants';
 import { buildMineNavGraph, buildNavDebugOverlay, type NavGraph } from './nav-adapter';
-import { createMockRenderer } from './mock-render';
+import { createLamplightRenderer } from './render';
 import { getLanternOrigin, getLanternParams, stepCamera, stepHero } from './physics';
 import {
   OUTCOME_PLAYING,
@@ -58,7 +58,7 @@ export function createGame(options?: LamplightGameOptions): CartridgeGame {
 
   const state: WorldState = createWorldState(DEFAULT_LAYOUT_SEED);
   let navGraph: NavGraph = buildMineNavGraph(state.level);
-  const renderer: LamplightRenderer = options?.renderer ?? createMockRenderer();
+  const renderer: LamplightRenderer = options?.renderer ?? createLamplightRenderer();
   let audio: GameAudio = options?.audio ?? createNoopAudio();
   let initialized = false;
 

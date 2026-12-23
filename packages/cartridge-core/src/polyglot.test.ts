@@ -91,9 +91,10 @@ describe('Base64, Reset Guard & inline script escaping', () => {
     const closeScript = ['</', 'script>'].join('');
     expect(HTML_RESET_GUARD).toBe(`-->"'>${closeScript}</style></textarea></title></xmp>`);
 
-    const rawJs = `const tag="${closeScript}";const up="${closeScript.toUpperCase()}";`;
+    const rawJs = `const tag="${closeScript}";\r\nconst up="${closeScript.toUpperCase()}";const ru="Привет…";`;
     const escaped = escapeInlineScript(rawJs);
     expect(escaped).not.toMatch(new RegExp('<(/script)', 'i'));
+    expect(escaped).not.toContain('\r');
     expect(escapeInlineScript(escaped)).toBe(escaped); // идемпотентность
 
     const tail = buildPolyglotTail('AAAA', rawJs);
@@ -113,7 +114,7 @@ describe('Polyglot assembly, parser & IDAT DOMParser sanitizer', () => {
     const height = 18;
     const rgb = makeRgb(width, height, 42);
     const state = new Uint8Array([1, 2, 3, 4, 5, 250, 251, 252]);
-    const engineJs = 'window.__pngBooted=true;console.log("ok");';
+    const engineJs = 'window.__pngBooted=true;console.log("ok…Привет");';
 
     const built = await buildPolyglotCartridge({
       width,
@@ -391,6 +392,7 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
     expect(document.getElementById(PNG_SNAP_BUTTON_ID)).toBe(handle.snapButton);
     expect(document.querySelector('[data-png-snap]')).toBe(handle.snapButton);
     expect(document.documentElement.dataset.pngReady).toBe('1');
+    expect(document.getElementById(PNG_STATE_ELEMENT_ID)?.textContent).toBe(cart1.stateBase64);
     expect(document.getElementById(PNG_ENGINE_ELEMENT_ID)?.textContent).toBe(engineJs);
 
     // Состояние восстановлено из #png-state

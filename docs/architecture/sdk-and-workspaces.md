@@ -50,6 +50,10 @@ tree-shaking в Vite/Rollup:
 | `npm run format:check` | Проверка форматирования Prettier (код и конфиги; `docs/` и `*.md` игнорируются). |
 | `npm run format` | Автоформатирование Prettier. |
 | `npm test` | Запуск всех юнит-тестов Vitest (`packages/*/src/**/*.test.ts`, `games/*/src/**/*.test.ts`, `tools/**/*.test.ts`; `tests/e2e/` исключены). |
+| `npm run build:cartridge -- <game>` | Сборка PNG/HTML-картриджа (`test` / `bouncing-square` / `lamplight-pursuit` / `solar-cantilever`) в `dist/cartridges/<game>.png` (опции: `--out <path>`, `--steps <N>`). |
+| `npm run validate -- <file.png>` | Полная валидация картриджа (PNG/CRC32/`IHDR↔IDAT`/`pnGm` round-trip/полиглотный хвост/`DOMParser`/бюджет ≤ 550 КБ; опция `--json`). |
+| `npm run dev -- <game>` | Локальный dev-сервер Vite с HMR для удобной разработки игры (опция `--port <N>`). |
+| `npm run e2e` | Сквозной Playwright-гейт офлайн-запуска `file://` и Quine-пересохранения (`tests/e2e/`). |
 
 ### Окружение типов
 
@@ -128,6 +132,9 @@ tree-shaking в Vite/Rollup:
 > import { BitReader, BitWriter, mulberry32, type CartridgeGame } from '@playnewgame/cartridge-core';
 > ```
 > Для типов обязательно `import type` (включено правило `verbatimModuleSyntax`).
+>
+> Точка входа `games/<game>/src/index.ts` должна экспортировать фабрику `export function createGame(): CartridgeGame` —
+> её автоматически подхватывают `npm run build:cartridge -- <game>` и `npm run dev -- <game>`.
 
 ### 3.3. Веб-плеер (`player` → `packages/web-player/`)
 

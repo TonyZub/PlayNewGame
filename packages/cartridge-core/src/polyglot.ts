@@ -188,7 +188,7 @@ export function base64ToBytes(base64: string): Uint8Array {
  * чтобы встроенный код никогда не разорвал тег `#png-engine`.
  */
 export function escapeInlineScript(js: string): string {
-  return js.replace(SCRIPT_CLOSE_RE, '<\\$1');
+  return js.replace(/\r\n?/g, '\n').replace(SCRIPT_CLOSE_RE, '<\\$1');
 }
 
 /** Собирает HTML-хвост после IEND по шаблону docs/SPEC.md §3.4. */
@@ -243,7 +243,8 @@ export function verifyPolyglotHtml(
     return { ok: false, reason: '#png-state textContent mismatch' };
   }
 
-  if (engineEl.textContent !== expectedEngineJs) {
+  // Поскольку буфер декодирован как iso-8859-1, сравниваем с байтовым (latin1) представлением UTF-8 кода
+  if (engineEl.textContent !== decodeLatin1(encodeUtf8(expectedEngineJs))) {
     return { ok: false, reason: '#png-engine textContent mismatch' };
   }
 

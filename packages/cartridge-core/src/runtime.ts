@@ -117,9 +117,10 @@ export async function bootCartridge(
   const initialStateBase64 = stateEl?.textContent?.trim() ?? '';
   const cachedEngineJs = engineEl?.textContent ?? '';
 
-  // Переносим #png-engine в <head>, чтобы при очистке <body> исходник оставался в DOM для Quine
-  if (engineEl && document.head) {
-    document.head.appendChild(engineEl);
+  // Переносим #png-state и #png-engine в <head>, чтобы при очистке <body> они оставались в DOM
+  if (document.head) {
+    if (stateEl) document.head.appendChild(stateEl);
+    if (engineEl) document.head.appendChild(engineEl);
   }
 
   // 2. Очищаем document.body от мусорных текстовых и случайных узлов PNG
@@ -201,7 +202,7 @@ export async function bootCartridge(
     }
     snapping = true;
     snapButton.disabled = true;
-    snapButton.textContent = 'Saving…';
+    snapButton.textContent = 'Saving...';
     try {
       // Синхронный рендер прямо перед readPixels гарантирует непустой WebGL-буфер
       game.render(lastAlpha);

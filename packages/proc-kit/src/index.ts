@@ -60,3 +60,23 @@ export type {
   ImpactOptions,
   SweepOptions,
 } from './audio-synth';
+export {
+  bakeConcrete,
+  bakePaperGrain,
+  bakeStoneMasonry,
+  normalMapFromHeight,
+  uploadTexture2D,
+} from './tex-baker';
+export type { BakedTexture, UploadTextureOptions } from './tex-baker';
+export { buildNavGraph, findNearestNode, findPath, getNavDebugSegments } from './nav2d';
+export type {
+  NavAgentConfig,
+  NavDebugOptions,
+  NavEdge,
+  NavEdgeType,
+  NavGraph,
+  NavNode,
+  NavPathOptions,
+  NavPathResult,
+  NavPlatform,
+} from './nav2d';

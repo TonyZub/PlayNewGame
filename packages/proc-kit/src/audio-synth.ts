@@ -1,19 +1,18 @@
 /**
  * Компактный процедурный аудио-синтезатор на нативном Web Audio API.
- * - Детерминированные буферы белого и розового шума (mulberry32, без Math.random()).
- * - Ленивая активация (unlock) по первому пользовательскому вводу.
- * - Защита от клиппинга: мастер-компрессор + мягкий лимитер-вейвшейпер (пик < 0 dBFS).
- * - Безопасный no-op при `audio = null`.
+ * Детерминированный белый/розовый шум (mulberry32), ленивый unlock, мягкий мастер-лимитер (< 0 dBFS),
+ * безопасный no-op при `audio = null`.
  */
 
 import { mulberry32 } from '@playnewgame/cartridge-core';
 
-const DEFAULT_WHITE_SEED = 0x504e4757; // 'PNGW'
-const DEFAULT_PINK_SEED = 0x504e4750; // 'PNGP'
-const MIN_GAIN = 0.0001;
+const WHITE_SEED = 0x504e4757;
+const PINK_SEED = 0x504e4750;
+const MIN_G = 0.0001;
 const KNEE = 0.78;
-const HEADROOM = 0.17;
+const HEAD = 0.17;
 const CEIL = 0.95;
+const { max, min, abs } = Math;
 
 export interface ImpactOptions {
   gain?: number;
@@ -72,324 +71,247 @@ export interface AudioSynth {
   dispose(): void;
 }
 
-const clamp = (v: number, lo: number, hi: number): number =>
-  Number.isFinite(v) ? (v < lo ? lo : v > hi ? hi : v) : lo;
+const clamp = (v: number, lo: number, hi: number): number => (v >= hi ? hi : v > lo ? v : lo);
+const cl = (v: number | undefined, d: number, lo = 0, hi = 1): number => clamp(v ?? d, lo, hi);
+const clHz = (v: number | undefined, d: number): number => cl(v, d, 20, 16000);
+const clDur = (v: number | undefined, d: number): number => cl(v, d, 0.015, 3);
 
-const opt = (v: number | undefined, def: number, lo: number, hi: number): number =>
-  clamp(v ?? def, lo, hi);
-
-const setP = (p: AudioParam, v: number, t: number): void => {
-  p.setValueAtTime(v, t);
-};
-const expP = (p: AudioParam, v: number, t: number): void => {
-  p.exponentialRampToValueAtTime(v, t);
-};
-const tgtP = (p: AudioParam, v: number, t: number, tc: number): void => {
-  p.setTargetAtTime(v, t, tc);
-};
-
-/** Мягкий C1-лимитер: линеен при `|x| <= 0.78`, плавно сжимает пики ниже `0.95` (< 0 dBFS). */
 export function softLimitSample(x: number): number {
-  if (!Number.isFinite(x)) return 0;
-  const ax = Math.abs(x);
+  if (x !== x) return 0;
+  const ax = abs(x);
   if (ax <= KNEE) return x;
-  const y = Math.min(CEIL, KNEE + HEADROOM * Math.tanh((ax - KNEE) / HEADROOM));
+  const y = min(CEIL, KNEE + HEAD * Math.tanh((ax - KNEE) / HEAD));
   return x < 0 ? -y : y;
 }
 
-/** Строит кривую для `WaveShaperNode`, ограничивающую выход строго в `[-0.95, 0.95]`. */
 export function createLimiterCurve(samples = 1025): Float32Array<ArrayBuffer> {
-  const n = Math.max(3, samples | 0);
-  const curve = new Float32Array(n);
-  for (let i = 0; i < n; i++) curve[i] = softLimitSample((i / (n - 1)) * 2 - 1);
-  return curve;
+  const n = max(3, samples | 0),
+    c = new Float32Array(n);
+  for (let i = 0; i < n; i++) c[i] = softLimitSample((i / (n - 1)) * 2 - 1);
+  return c;
 }
 
-/** Генерирует детерминированный буфер белого шума в `[-1, 1]` через `mulberry32`. */
-export function generateWhiteNoise(
-  length: number,
-  seed = DEFAULT_WHITE_SEED,
-): Float32Array<ArrayBuffer> {
-  const n = Math.max(0, length | 0);
-  const out = new Float32Array(n);
-  const rng = mulberry32(seed);
+export function generateWhiteNoise(length: number, seed = WHITE_SEED): Float32Array<ArrayBuffer> {
+  const n = max(0, length | 0),
+    out = new Float32Array(n),
+    rng = mulberry32(seed);
   for (let i = 0; i < n; i++) out[i] = rng.next() * 2 - 1;
   return out;
 }
 
-/**
- * Генерирует детерминированный бесшовный буфер розового шума (economy-фильтр Келлета)
- * с нормализацией пика до `0.95` (строго в `[-1, 1]`, без `NaN`).
- */
-export function generatePinkNoise(
-  length: number,
-  seed = DEFAULT_PINK_SEED,
-): Float32Array<ArrayBuffer> {
-  const n = Math.max(0, length | 0);
-  const out = new Float32Array(n);
+export function generatePinkNoise(length: number, seed = PINK_SEED): Float32Array<ArrayBuffer> {
+  const n = max(0, length | 0),
+    out = new Float32Array(n);
   if (!n) return out;
-
   const rng = mulberry32(seed);
   let b0 = 0,
     b1 = 0,
-    b2 = 0;
+    b2 = 0,
+    peak = 0;
   const step = (): number => {
     const w = rng.next() * 2 - 1;
-    b0 = 0.99765 * b0 + w * 0.099046;
-    b1 = 0.963 * b1 + w * 0.2965164;
-    b2 = 0.57 * b2 + w * 1.0526913;
-    return b0 + b1 + b2 + w * 0.1848;
+    b0 = 0.998 * b0 + w * 0.099;
+    b1 = 0.963 * b1 + w * 0.297;
+    b2 = 0.57 * b2 + w * 1.053;
+    return b0 + b1 + b2 + w * 0.185;
   };
-
-  for (let i = 0; i < 64; i++) step();
-  for (let i = 0; i < n; i++) out[i] = step();
-
-  const fade = Math.min(128, n >>> 2);
-  for (let i = 0; i < fade; i++) {
-    const t = i / fade;
-    out[i] = out[i] * t + step() * (1 - t);
+  for (let i = -64; i < n; i++) {
+    const v = step();
+    if (i >= 0) out[i] = v;
   }
-
-  let peak = 0;
-  for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(out[i]));
-  if (peak > 0) {
-    const k = CEIL / peak;
-    for (let i = 0; i < n; i++) out[i] *= k;
-  }
+  const fade = min(128, n >>> 2);
+  for (let i = 0; i < fade; i++) out[i] = out[i] * (i / fade) + step() * (1 - i / fade);
+  for (let i = 0; i < n; i++) peak = max(peak, abs(out[i]));
+  if (peak > 0) for (let i = 0; i < n; i++) out[i] *= CEIL / peak;
   return out;
 }
 
 const noop = (): void => {};
-const NOOP_SYNTH: AudioSynth = {
-  enabled: false,
-  unlock: noop,
-  setMasterGain: noop,
-  playImpact: noop,
-  playSweep: noop,
-  playChime: noop,
-  startAmbient: noop,
-  setAmbient: noop,
-  stopAmbient: noop,
-  dispose: noop,
-};
+const NOOP_SYNTH = /*#__PURE__*/ new Proxy(
+  { enabled: false },
+  { get: (t, k) => (k === 'enabled' ? t.enabled : noop) },
+) as unknown as AudioSynth;
 
-const stopSafe = (n: AudioScheduledSourceNode | null, t: number): void => {
-  if (!n) return;
-  try {
-    n.stop(t);
-  } catch {
-    /* already stopped */
-  }
-};
-
-/** Создаёт процедурный синтезатор поверх `AudioContext` / `OfflineAudioContext` или no-op при `null`. */
 export function createAudioSynth(
   audio: BaseAudioContext | null,
   options?: AudioSynthOptions,
 ): AudioSynth {
   if (!audio) return NOOP_SYNTH;
 
-  const ctx = audio;
-  const offline = 'startRendering' in ctx;
-  const seed = options?.seed ?? DEFAULT_WHITE_SEED;
-  const frames = Math.max(64, Math.round(ctx.sampleRate * opt(options?.noiseDuration, 2, 0.1, 8)));
-
-  const toBuf = (samples: Float32Array): AudioBuffer => {
-    const b = ctx.createBuffer(1, samples.length, ctx.sampleRate);
-    b.getChannelData(0).set(samples);
-    return b;
-  };
-  const whiteBuf = toBuf(generateWhiteNoise(frames, seed));
-  const pinkBuf = toBuf(generatePinkNoise(frames, (seed ^ 0x9e3779b9) >>> 0));
-
-  const master = ctx.createGain();
-  master.gain.value = opt(options?.masterGain, 0.75, 0, 1);
-
-  const limiter = ctx.createWaveShaper();
-  limiter.curve = createLimiterCurve();
-  limiter.oversample = 'none';
+  const ctx = audio,
+    offline = 'startRendering' in ctx,
+    now = (): number => ctx.currentTime,
+    seed = options?.seed ?? WHITE_SEED,
+    frames = max(64, Math.round(ctx.sampleRate * cl(options?.noiseDuration, 2, 0.1, 8))),
+    toBuf = (fn: (n: number, s: number) => Float32Array, s: number): AudioBuffer => {
+      const b = ctx.createBuffer(1, frames, ctx.sampleRate);
+      b.getChannelData(0).set(fn(frames, s));
+      return b;
+    },
+    whiteBuf = toBuf(generateWhiteNoise, seed),
+    pinkBuf = toBuf(generatePinkNoise, (seed ^ 0x9e3779b9) >>> 0);
 
   const wire = (...nodes: AudioNode[]): void => {
     for (let i = 1; i < nodes.length; i++) nodes[i - 1].connect(nodes[i]);
   };
-
-  let comp: DynamicsCompressorNode | null = null;
-  if (typeof ctx.createDynamicsCompressor === 'function') {
-    comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -6;
-    comp.knee.value = 6;
-    comp.ratio.value = 12;
-    comp.attack.value = 0.002;
-    comp.release.value = 0.08;
-    wire(master, comp, limiter, ctx.destination);
-  } else {
-    wire(master, limiter, ctx.destination);
-  }
-
-  let disposed = false;
-  let ambNoise: AudioBufferSourceNode | null = null;
-  let ambFilter: BiquadFilterNode | null = null;
-  let ambGain: GainNode | null = null;
-  let ambDrone: OscillatorNode | null = null;
-  let ambCfg: AmbientOptions | null = null;
-  let unbindUnlock: (() => void) | null = null;
-
-  const ready = (): boolean =>
-    !disposed && ctx.state !== 'closed' && (offline || ctx.state === 'running');
-
-  const mkNoise = (kind: 'white' | 'pink', loop: boolean): AudioBufferSourceNode => {
-    const s = ctx.createBufferSource();
-    s.buffer = kind === 'white' ? whiteBuf : pinkBuf;
-    s.loop = loop;
-    return s;
-  };
-
-  const mkFilter = (
-    type: BiquadFilterType,
-    freq: number,
-    q: number,
-    now: number,
-  ): BiquadFilterNode => {
-    const f = ctx.createBiquadFilter();
-    f.type = type;
-    setP(f.frequency, freq, now);
-    setP(f.Q, q, now);
-    return f;
-  };
-
-  const mkOsc = (type: OscillatorType, freq: number, now: number): OscillatorNode => {
-    const o = ctx.createOscillator();
-    o.type = type;
-    setP(o.frequency, freq, now);
-    return o;
-  };
-
-  const mkEnv = (peak: number, atk: number, dur: number, now: number): GainNode => {
+  const mkGain = (v?: number): GainNode => {
     const g = ctx.createGain();
-    setP(g.gain, MIN_GAIN, now);
-    g.gain.linearRampToValueAtTime(peak, now + atk);
-    expP(g.gain, MIN_GAIN, now + dur);
-    g.connect(master);
+    if (v !== undefined) g.gain.value = v;
     return g;
   };
 
-  const fire = (src: AudioScheduledSourceNode, dest: AudioNode, now: number, dur: number): void => {
-    src.connect(dest);
-    src.start(now);
-    src.stop(now + dur + 0.015);
-  };
+  const master = mkGain(cl(options?.masterGain, 0.75)),
+    limiter = ctx.createWaveShaper();
+  limiter.curve = createLimiterCurve();
+  limiter.oversample = 'none';
+  wire(master, limiter, ctx.destination);
 
+  let disposed = false,
+    ambNoise: AudioBufferSourceNode | null = null,
+    ambFilter: BiquadFilterNode | null = null,
+    ambGain: GainNode | null = null,
+    ambDrone: OscillatorNode | null = null,
+    aOn = false,
+    aG = 0.12,
+    aCut = 260,
+    aQ = 0.8,
+    aDf = 0,
+    aFade = 0.5;
+
+  const ready = (): boolean =>
+    !disposed && ctx.state !== 'closed' && (offline || ctx.state === 'running');
+  const gate = (v: number | undefined, d: number): number => (ready() ? cl(v, d) : 0);
+  const setP = (p: AudioParam, v: number, t = now()): void => {
+    p.setValueAtTime(v, t);
+  };
+  const linP = (p: AudioParam, v: number, t: number): void => {
+    p.linearRampToValueAtTime(v, t);
+  };
+  const expP = (p: AudioParam, v: number, t: number): void => {
+    p.exponentialRampToValueAtTime(v, t);
+  };
+  const tgtP = (p: AudioParam, v: number): void => {
+    p.setTargetAtTime(v, now(), 0.06);
+  };
+  const mkNoise = (white: boolean, loop = false): AudioBufferSourceNode => {
+    const s = ctx.createBufferSource();
+    s.buffer = white ? whiteBuf : pinkBuf;
+    s.loop = loop;
+    return s;
+  };
+  const mkFilter = (type: BiquadFilterType, f: number, q: number): BiquadFilterNode => {
+    const flt = ctx.createBiquadFilter();
+    flt.type = type;
+    setP(flt.frequency, f);
+    flt.Q.value = q;
+    return flt;
+  };
+  const mkOsc = (type: OscillatorType, f: number): OscillatorNode => {
+    const o = ctx.createOscillator();
+    o.type = type;
+    setP(o.frequency, f);
+    return o;
+  };
+  const mkEnv = (peak: number, dur: number): GainNode => {
+    const t = now(),
+      g = mkGain(),
+      gp = g.gain;
+    setP(gp, MIN_G, t);
+    linP(gp, peak, t + 0.008);
+    expP(gp, MIN_G, t + dur);
+    g.connect(master);
+    return g;
+  };
+  const fire = (src: AudioScheduledSourceNode, dst: AudioNode, dur: number): void => {
+    const t = now();
+    src.connect(dst);
+    src.start(t);
+    src.stop(t + dur + 0.015);
+  };
   const burstNoise = (
-    kind: 'white' | 'pink',
+    white: boolean,
     f0: number,
     f1: number,
     q: number,
     peak: number,
-    atk: number,
     dur: number,
-    now: number,
   ): void => {
-    const flt = mkFilter('bandpass', f0, q, now);
-    if (f1 > 0) expP(flt.frequency, f1, now + dur);
-    flt.connect(mkEnv(peak, atk, dur, now));
-    fire(mkNoise(kind, false), flt, now, dur);
+    const flt = mkFilter('bandpass', f0, q);
+    if (f1) expP(flt.frequency, f1, now() + dur);
+    flt.connect(mkEnv(peak, dur));
+    fire(mkNoise(white), flt, dur);
   };
-
   const burstOsc = (
     wave: OscillatorType,
     f0: number,
     f1: number,
     peak: number,
-    atk: number,
     dur: number,
-    now: number,
   ): void => {
-    const osc = mkOsc(wave, f0, now);
-    expP(osc.frequency, f1, now + dur);
-    fire(osc, mkEnv(peak, atk, dur, now), now, dur);
+    const osc = mkOsc(wave, f0);
+    expP(osc.frequency, f1, now() + dur);
+    fire(osc, mkEnv(peak, dur), dur);
   };
 
-  const launchAmbient = (o: AmbientOptions): void => {
-    const now = ctx.currentTime;
-    const g = opt(o.gain, 0.12, 0, 0.5);
-    const cut = opt(o.cutoff, 260, 40, 8000);
-    const q = opt(o.q, 0.8, 0.1, 12);
-    const df = opt(o.droneFreq, 0, 0, 600);
-    const fadeIn = opt(o.fadeIn, 0.5, 0.01, 5);
-
+  const applyAmbient = (): void => {
+    if (!aOn || !ready()) return;
+    const t = now();
     if (ambFilter && ambGain) {
-      tgtP(ambFilter.frequency, cut, now, 0.08);
-      tgtP(ambFilter.Q, q, now, 0.08);
-      tgtP(ambGain.gain, g, now, 0.08);
-      if (ambDrone && df >= 20) tgtP(ambDrone.frequency, df, now, 0.08);
+      tgtP(ambFilter.frequency, aCut);
+      tgtP(ambFilter.Q, aQ);
+      tgtP(ambGain.gain, aG);
+      if (ambDrone && aDf >= 20) tgtP(ambDrone.frequency, aDf);
       return;
     }
-
-    ambNoise = mkNoise('pink', true);
-    ambFilter = mkFilter('lowpass', cut, q, now);
-    ambGain = ctx.createGain();
-    setP(ambGain.gain, MIN_GAIN, now);
-    ambGain.gain.linearRampToValueAtTime(Math.max(MIN_GAIN, g), now + fadeIn);
+    ambNoise = mkNoise(false, true);
+    ambFilter = mkFilter('lowpass', aCut, aQ);
+    ambGain = mkGain();
+    setP(ambGain.gain, MIN_G, t);
+    linP(ambGain.gain, max(MIN_G, aG), t + aFade);
     wire(ambNoise, ambFilter, ambGain, master);
-    ambNoise.start(now);
-
-    if (df >= 20) {
-      ambDrone = mkOsc('sine', df, now);
-      const dg = ctx.createGain();
-      setP(dg.gain, 0.35, now);
-      wire(ambDrone, dg, ambGain);
-      ambDrone.start(now);
+    ambNoise.start(t);
+    if (aDf >= 20) {
+      ambDrone = mkOsc('sine', aDf);
+      wire(ambDrone, mkGain(0.35), ambGain);
+      ambDrone.start(t);
     }
   };
 
-  const flush = (): void => {
-    if (ambCfg && ready()) {
-      const cfg = ambCfg;
-      ambCfg = null;
-      launchAmbient(cfg);
-    }
+  const tgt =
+    options?.unlockTarget !== undefined
+      ? options.unlockTarget
+      : (globalThis as unknown as Partial<EventTarget>);
+  const bindUnlock = (on: boolean): void => {
+    const fn = on ? tgt?.addEventListener : tgt?.removeEventListener;
+    if (fn) for (const e of ['pointerdown', 'keydown']) fn.call(tgt, e, unlock);
   };
 
   const unlock = (): void => {
     if (disposed || ctx.state === 'closed') return;
-    if (ctx.state === 'suspended' && 'resume' in ctx && typeof ctx.resume === 'function') {
-      void (ctx as AudioContext).resume().then(flush).catch(noop);
-    } else {
-      flush();
-    }
-    if (unbindUnlock && ctx.state === 'running') {
-      unbindUnlock();
-      unbindUnlock = null;
-    }
+    if (ctx.state === 'suspended' && 'resume' in ctx) {
+      void (ctx as AudioContext).resume().then(applyAmbient).catch(noop);
+    } else applyAmbient();
+    if (ctx.state === 'running') bindUnlock(false);
   };
-
-  if (!offline && options?.autoUnlock !== false) {
-    const tgt =
-      options?.unlockTarget !== undefined
-        ? options.unlockTarget
-        : (globalThis as unknown as Partial<EventTarget>);
-    if (tgt && typeof tgt.addEventListener === 'function') {
-      const evs = ['pointerdown', 'keydown'] as const;
-      const onEv = (): void => unlock();
-      for (const ev of evs) tgt.addEventListener(ev, onEv, { passive: true });
-      unbindUnlock = (): void => {
-        for (const ev of evs) tgt.removeEventListener?.(ev, onEv);
-      };
-    }
-  }
+  if (!offline && options?.autoUnlock !== false) bindUnlock(true);
 
   const stopAmbient = (fadeOut = 0.25): void => {
-    ambCfg = null;
+    aOn = false;
     if (!ambGain) return;
-    const now = ctx.currentTime;
-    const dur = clamp(fadeOut, 0.01, 3);
-    const gp = ambGain.gain;
-    gp.cancelScheduledValues(now);
-    setP(gp, Math.max(MIN_GAIN, gp.value), now);
-    expP(gp, MIN_GAIN, now + dur);
-    setP(gp, 0, now + dur + 0.005);
-    stopSafe(ambNoise, now + dur + 0.01);
-    stopSafe(ambDrone, now + dur + 0.01);
+    const t = now(),
+      dur = clDur(fadeOut, 0.25),
+      gp = ambGain.gain;
+    gp.cancelScheduledValues(t);
+    setP(gp, max(MIN_G, gp.value), t);
+    expP(gp, MIN_G, t + dur);
+    for (const s of [ambNoise, ambDrone]) {
+      if (s)
+        try {
+          s.stop(t + dur + 0.01);
+        } catch {
+          /* stopped */
+        }
+    }
     ambNoise = ambFilter = ambGain = ambDrone = null;
   };
 
@@ -398,105 +320,74 @@ export function createAudioSynth(
     unlock,
 
     setMasterGain(gain: number): void {
-      if (!disposed) setP(master.gain, clamp(gain, 0, 1), ctx.currentTime);
+      if (!disposed) setP(master.gain, clamp(gain, 0, 1));
     },
 
-    playImpact(o?: ImpactOptions): void {
-      const g = opt(o?.gain, 0.5, 0, 1);
-      if (!ready() || g <= MIN_GAIN) return;
-      const now = ctx.currentTime;
-      const dur = opt(o?.duration, 0.12, 0.015, 1.5);
-      burstNoise(
-        o?.noise ?? 'pink',
-        opt(o?.freq, 320, 30, 12000),
-        0,
-        opt(o?.q, 1.5, 0.2, 16),
-        g,
-        0.003,
-        dur,
-        now,
-      );
-      const tone = opt(o?.toneFreq, 0, 0, 1000);
-      if (tone >= 20) burstOsc('sine', tone, Math.max(20, tone * 0.45), g * 0.7, 0.004, dur, now);
+    playImpact(o = {}): void {
+      const g = gate(o.gain, 0.5);
+      if (g <= MIN_G) return;
+      const dur = clDur(o.duration, 0.12),
+        tf = min(o.toneFreq ?? 0, 1000);
+      burstNoise(o.noise === 'white', clHz(o.freq, 320), 0, cl(o.q, 1.5, 0.2, 16), g, dur);
+      if (tf >= 20) burstOsc('sine', tf, max(20, tf * 0.45), g * 0.7, dur);
     },
 
-    playSweep(o?: SweepOptions): void {
-      const g = opt(o?.gain, 0.35, 0, 1);
-      if (!ready() || g <= MIN_GAIN) return;
-      const now = ctx.currentTime;
-      const f0 = opt(o?.startFreq, 220, 20, 14000);
-      const f1 = opt(o?.endFreq, 660, 20, 14000);
-      const dur = opt(o?.duration, 0.18, 0.02, 2);
-      const mix = opt(o?.noiseMix, 0.25, 0, 1);
-
-      burstOsc(o?.wave ?? 'triangle', f0, f1, g * (1 - mix * 0.4), 0.01, dur, now);
-      if (mix > 0.01) {
-        burstNoise('white', Math.max(80, f0), Math.max(80, f1), 2, g * mix, 0.015, dur, now);
-      }
+    playSweep(o = {}): void {
+      const g = gate(o.gain, 0.35);
+      if (g <= MIN_G) return;
+      const f0 = clHz(o.startFreq, 220),
+        f1 = clHz(o.endFreq, 660),
+        dur = clDur(o.duration, 0.18),
+        mix = cl(o.noiseMix, 0.25);
+      burstOsc(o.wave ?? 'triangle', f0, f1, g * (1 - mix * 0.4), dur);
+      if (mix > 0.01) burstNoise(true, max(80, f0), max(80, f1), 2, g * mix, dur);
     },
 
-    playChime(o?: ChimeOptions): void {
-      const g = opt(o?.gain, 0.35, 0, 1);
-      if (!ready() || g <= MIN_GAIN) return;
-      const now = ctx.currentTime;
-      const freq = opt(o?.freq, 587.33, 40, 10000);
-      const detune = opt(o?.detune, 7, 0, 100);
-      const dur = opt(o?.duration, 0.7, 0.05, 3);
-      const delay = opt(o?.echoDelay, 0.16, 0, 0.8);
-      const fb = opt(o?.echoFeedback, 0.35, 0, 0.65);
-
-      const flt = mkFilter('lowpass', opt(o?.cutoff, 3200, 100, 16000), 2.5, now);
-      const env = mkEnv(g * 0.5, 0.008, dur, now);
+    playChime(o = {}): void {
+      const g = gate(o.gain, 0.35);
+      if (g <= MIN_G) return;
+      const freq = clHz(o.freq, 587.33),
+        det = cl(o.detune, 7, 0, 100),
+        dur = clDur(o.duration, 0.7),
+        delay = cl(o.echoDelay, 0.16, 0, 0.8),
+        fb = cl(o.echoFeedback, 0.35, 0, 0.65),
+        flt = mkFilter('lowpass', clHz(o.cutoff, 3200), 2.5),
+        env = mkEnv(g * 0.5, dur);
       flt.connect(env);
-
-      for (const d of [-detune, detune]) {
-        const osc = mkOsc('sine', freq, now);
-        setP(osc.detune, d, now);
-        fire(osc, flt, now, dur);
+      for (const d of [-det, det]) {
+        const osc = mkOsc('sine', freq);
+        osc.detune.value = d;
+        fire(osc, flt, dur);
       }
-
-      if (delay > 0.01 && fb > 0.01 && typeof ctx.createDelay === 'function') {
+      if ('createDelay' in ctx && delay > 0.01 && fb > 0.01) {
         let prev: AudioNode = env;
         for (let i = 0; i < 2; i++) {
-          const dn = ctx.createDelay(1);
-          setP(dn.delayTime, delay, now);
-          const gn = ctx.createGain();
-          setP(gn.gain, fb, now);
+          const dn = ctx.createDelay(1),
+            gn = mkGain(fb);
+          dn.delayTime.value = delay;
           wire(prev, dn, gn, master);
           prev = gn;
         }
       }
     },
 
-    startAmbient(o?: AmbientOptions): void {
+    startAmbient(o = {}): void {
       if (disposed || ctx.state === 'closed') return;
-      const cfg = o ?? {};
-      if (!ready()) {
-        ambCfg = cfg;
-        return;
-      }
-      ambCfg = null;
-      launchAmbient(cfg);
+      aOn = true;
+      aG = cl(o.gain, 0.12, 0, 0.5);
+      aCut = cl(o.cutoff, 260, 40, 8000);
+      aQ = cl(o.q, 0.8, 0.1, 12);
+      aDf = cl(o.droneFreq, 0, 0, 600);
+      aFade = clDur(o.fadeIn, 0.5);
+      applyAmbient();
     },
 
     setAmbient(gain: number, cutoff?: number, droneFreq?: number): void {
-      if (disposed) return;
-      if (ambCfg) {
-        ambCfg = {
-          ...ambCfg,
-          gain,
-          cutoff: cutoff ?? ambCfg.cutoff,
-          droneFreq: droneFreq ?? ambCfg.droneFreq,
-        };
-        return;
-      }
-      if (!ambGain || !ambFilter) return;
-      const now = ctx.currentTime;
-      tgtP(ambGain.gain, clamp(gain, 0, 0.5), now, 0.05);
-      if (cutoff !== undefined) tgtP(ambFilter.frequency, clamp(cutoff, 40, 8000), now, 0.05);
-      if (droneFreq !== undefined && ambDrone && droneFreq >= 20) {
-        tgtP(ambDrone.frequency, clamp(droneFreq, 20, 600), now, 0.05);
-      }
+      if (disposed || !aOn) return;
+      aG = clamp(gain, 0, 0.5);
+      if (cutoff !== undefined) aCut = clamp(cutoff, 40, 8000);
+      if (droneFreq !== undefined) aDf = clamp(droneFreq, 0, 600);
+      if (ambGain) applyAmbient();
     },
 
     stopAmbient,
@@ -504,13 +395,9 @@ export function createAudioSynth(
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      if (unbindUnlock) {
-        unbindUnlock();
-        unbindUnlock = null;
-      }
+      bindUnlock(false);
       stopAmbient(0.01);
       master.disconnect();
-      if (comp) comp.disconnect();
       limiter.disconnect();
     },
   };

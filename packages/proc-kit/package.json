@@ -16,6 +16,14 @@
     "./audio-synth": {
       "types": "./src/audio-synth.ts",
       "default": "./src/audio-synth.ts"
+    },
+    "./tex-baker": {
+      "types": "./src/tex-baker.ts",
+      "default": "./src/tex-baker.ts"
+    },
+    "./nav2d": {
+      "types": "./src/nav2d.ts",
+      "default": "./src/nav2d.ts"
     }
   },
   "scripts": {

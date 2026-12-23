@@ -1,13 +1,15 @@
 import { FIXED_DT, type InputSnapshot } from '@playnewgame/cartridge-core';
 import { describe, expect, it } from 'vitest';
 import { createGame, type LamplightRenderFrame, type LamplightRenderer } from './index';
-import { buildMineLevel } from './level';
 import { buildMineNavGraph, findNavPath, findNearestNavNode } from './nav-adapter';
 import { OUTCOME_CAUGHT, OUTCOME_PLAYING, OUTCOME_WON, STALKER_BLINDED } from './render-types';
 import { createWorldState } from './state';
 import { createLamplightAudio, createNoopAudio } from './audio-adapter';
 import { stepHero } from './physics';
-import { stepStalkers } from './ai';
+import { isStalkerPenetratingSolids, setupShowcaseStalkers, stepStalkers } from './ai';
+import { GRAVITY, JUMP_SPEED, STALKER_RADIUS, VIEW_HEIGHT, VIEW_WIDTH } from './constants';
+import { MINE_WALL_THICKNESS, buildMineLevel } from './level';
+import { SOLID_BARRICADE } from './render-types';
 import { deserializeWorld, serializeWorld } from './serialize';
 
 function makeInput(
@@ -161,20 +163,125 @@ describe('Lamplight Pursuit — showcase, physics, AI, and deterministic seriali
     expect(path.length).toBeGreaterThan(2);
     expect(path[0]).toBe(start);
     expect(path[path.length - 1]).toBe(goal);
+
+    // Связность nav2d от стартовой платформы до самого верха (Зал сигнального маяка, y = 250)
+    const startLedgeNode = findNearestNavNode(graph, 455, 1124 - STALKER_RADIUS);
+    const beaconHallNode = findNearestNavNode(graph, level.beacon.x, 250 - STALKER_RADIUS);
+    const summitPath = findNavPath(graph, startLedgeNode, beaconHallNode);
+    expect(summitPath.length).toBeGreaterThan(4);
+    expect(summitPath[0]).toBe(startLedgeNode);
+    expect(summitPath[summitPath.length - 1]).toBe(beaconHallNode);
+
+    // Проверка лёгкого подъёма обычными прыжками (без обязательных wall-jump):
+    // BFS по горизонтальным платформам с шагом вверх <= 92 px (при H_max ~ 115 px) и зазором <= 185 px
+    const maxJumpH = (JUMP_SPEED * JUMP_SPEED) / (2 * GRAVITY);
+    expect(maxJumpH).toBeGreaterThan(110);
+    const ledges = level.solids.filter(
+      (b) => b.kind !== SOLID_BARRICADE && b.y >= 100 && b.w >= 100 && b.h <= 40,
+    );
+    const startIdx = ledges.findIndex((b) => b.y === 1124 && b.x <= 455 && b.x + b.w >= 455);
+    const beaconIdx = ledges.findIndex((b) => b.y === 250 && b.x <= 720 && b.x + b.w >= 720);
+    expect(startIdx).toBeGreaterThanOrEqual(0);
+    expect(beaconIdx).toBeGreaterThanOrEqual(0);
+
+    const visited = new Set<number>([startIdx]);
+    const queue: number[] = [startIdx];
+    while (queue.length > 0) {
+      const ci = queue.shift() as number;
+      const a = ledges[ci];
+      for (let j = 0; j < ledges.length; j++) {
+        if (visited.has(j)) continue;
+        const b = ledges[j];
+        const climb = a.y - b.y; // > 0 вверх
+        if (climb > 92 || climb < -260) continue;
+        const horizGap = Math.max(0, b.x - (a.x + a.w), a.x - (b.x + b.w));
+        if (horizGap > 185) continue;
+        visited.add(j);
+        queue.push(j);
+      }
+    }
+    expect(visited.has(beaconIdx)).toBe(true);
+
+    // В любом окне камеры видимых блоков <= MAX_SOLIDS (36) для SDF-шейдера
+    for (let cy = 0; cy <= level.height - VIEW_HEIGHT; cy += 90) {
+      for (let cx = 0; cx <= level.width - VIEW_WIDTH; cx += 120) {
+        const visCount = level.solids.filter(
+          (s) =>
+            s.x + s.w >= cx - 270 &&
+            s.x <= cx + VIEW_WIDTH + 270 &&
+            s.y + s.h >= cy - 270 &&
+            s.y <= cy + VIEW_HEIGHT + 270,
+        ).length;
+        expect(visCount).toBeLessThanOrEqual(36);
+      }
+    }
+  });
+
+  it('keeps all stalkers strictly inside mine walls and outside solid platforms over 600 ticks', () => {
+    const audio = createNoopAudio();
+    const state = createWorldState();
+    const graph = buildMineNavGraph(state.level);
+    setupShowcaseStalkers(state, graph);
+
+    const minX = MINE_WALL_THICKNESS + STALKER_RADIUS - 0.05;
+    const maxX = state.level.width - MINE_WALL_THICKNESS - STALKER_RADIUS + 0.05;
+    const minY = MINE_WALL_THICKNESS + STALKER_RADIUS - 0.05;
+    const maxY = state.level.height - MINE_WALL_THICKNESS - STALKER_RADIUS + 0.05;
+
+    for (let t = 0; t < 600; t++) {
+      // Активное движение героя, прыжки и наведение луча фонаря прямо на ближайшего хищника
+      const keys: string[] = [];
+      if (t % 120 < 55) keys.push('KeyD');
+      else if (t % 120 < 105) keys.push('KeyA');
+      if (t % 42 === 4 || t % 42 === 5) keys.push('Space');
+      if (t % 30 < 18) keys.push('ShiftLeft');
+
+      // Целимся лучом в одного из хищников, чтобы провоцировать ослепление и отступление у краёв/стен
+      const focusStalker = state.stalkers[Math.floor(t / 75) % state.stalkers.length];
+      const px = Math.max(0, Math.min(1, (focusStalker.x - state.camera.x) / VIEW_WIDTH));
+      const py = Math.max(0, Math.min(1, (focusStalker.y - state.camera.y) / VIEW_HEIGHT));
+
+      // Поддерживаем масло и статус игры, чтобы хищники охотились все 600 тиков подряд
+      state.hero.oil = 0.85;
+      state.outcome = OUTCOME_PLAYING;
+
+      stepHero(state, FIXED_DT, makeInput(keys, px, py, t % 20 < 10 ? 1 : 0), audio);
+      stepStalkers(state, graph, FIXED_DT, audio);
+      state.tick++;
+
+      for (const s of state.stalkers) {
+        expect(Number.isFinite(s.x)).toBe(true);
+        expect(Number.isFinite(s.y)).toBe(true);
+        expect(s.x).toBeGreaterThanOrEqual(minX);
+        expect(s.x).toBeLessThanOrEqual(maxX);
+        expect(s.y).toBeGreaterThanOrEqual(minY);
+        expect(s.y).toBeLessThanOrEqual(maxY);
+        expect(
+          isStalkerPenetratingSolids(
+            s.x,
+            s.y,
+            state.level.solids,
+            state.barricadeIntact,
+            state.level.width,
+            state.level.height,
+          ),
+        ).toBe(false);
+      }
+    }
   });
 
   it('supports coyote-time, jump-buffer, wall-jump, oil pickup, barricade burning, and beacon victory', () => {
     const audio = createNoopAudio();
     const state = createWorldState();
 
-    // 1. Ставим героя на правый край левой платформы (x = 260..600, y = 1124) и сходим с края -> coyote-time
-    state.hero.x = 595;
+    // 1. Ставим героя на правый край левой платформы (x = 260..615, y = 1124) и сходим с края -> coyote-time
+    state.hero.x = 610;
     state.hero.y = 1124 - 21;
     state.hero.vx = 220;
     state.hero.vy = 0;
     state.hero.onGround = true;
 
-    // Бежим 3 тика вправо — герой сошёл с платформы в воздух, но coyoteTimer ещё активен
+    // Бежим 4 тика вправо — герой сошёл с платформы в воздух, но coyoteTimer ещё активен
     for (let i = 0; i < 4; i++) {
       stepHero(state, FIXED_DT, makeInput(['KeyD']), audio);
     }
@@ -185,9 +292,9 @@ describe('Lamplight Pursuit — showcase, physics, AI, and deterministic seriali
     stepHero(state, FIXED_DT, makeInput(['KeyD', 'Space']), audio);
     expect(state.hero.vy).toBeLessThan(-400);
 
-    // 2. Wall-jump от левой вертикальной колонны (x = 220..248, y = 955..1124)
-    state.hero.x = 248 + 11;
-    state.hero.y = 1030;
+    // 2. Wall-jump от центральной вертикальной колонны (x = 665..693, y = 596..762)
+    state.hero.x = 693 + 11;
+    state.hero.y = 665;
     state.hero.vx = -60;
     state.hero.vy = 180;
     state.hero.onGround = false;

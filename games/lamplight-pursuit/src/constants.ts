@@ -25,10 +25,10 @@ export const RUN_FRICTION_GROUND = 2400;
 export const RUN_DRAG_AIR = 280;
 export const RUN_MAX_SPEED = 290;
 
-export const JUMP_SPEED = 545;
+export const JUMP_SPEED = 565;
 export const JUMP_CUT_MULTIPLIER = 0.55;
 export const WALL_JUMP_VX = 315;
-export const WALL_JUMP_VY = 525;
+export const WALL_JUMP_VY = 540;
 export const WALL_JUMP_LOCK = 0.12;
 
 export const COYOTE_TIME = 0.1;

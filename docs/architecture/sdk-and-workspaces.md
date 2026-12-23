@@ -205,6 +205,8 @@ export interface CartridgeGame {
   deserializeState(bytes: Uint8Array): void;
   getDebugOverlayGeometry?(): Float32Array;
   getStatusOverlay?(): CartridgeStatusOverlay | null;
+  onStatusAction?(): void;
+  onRestart?(): void;
 }
 ```
 

@@ -51,8 +51,10 @@ export interface CartridgeRuntimeHandle {
   isPaused(): boolean;
   /** Закрывает стартовое меню и запускает симуляцию. */
   resume(): void;
-  /** Сбрасывает игру в стартовое состояние, скрывает оверлеи и продолжает симуляцию. */
+  /** Сбрасывает игру (`onRestart` или `loadDefaultState`), скрывает оверлеи и продолжает симуляцию. */
   restart(): void;
+  /** Выполняет действие статус-баннера (`onStatusAction` → `onRestart` → `loadDefaultState`). */
+  triggerStatusAction(): void;
   /** Делает один фиксированный шаг симуляции вручную (удобно для тестов). */
   stepOnce(): void;
   /** Запускает Quine-пересохранение текущего кадра и состояния в новый .png-картридж. */
@@ -427,7 +429,7 @@ export async function bootCartridge(
     ensureLoopRunning();
   };
 
-  const restart = (): void => {
+  const applyGameAction = (action: () => void): void => {
     unlockAudio();
     if (paused) {
       paused = false;
@@ -440,10 +442,32 @@ export async function bootCartridge(
     accumulator = 0;
     lastAlpha = 0;
     lastTime = performance.now();
-    game.loadDefaultState();
+    action();
     game.render(0);
     syncStatusOverlay();
     ensureLoopRunning();
+  };
+
+  const restart = (): void => {
+    applyGameAction(() => {
+      if (game.onRestart) {
+        game.onRestart();
+      } else {
+        game.loadDefaultState();
+      }
+    });
+  };
+
+  const triggerStatusAction = (): void => {
+    applyGameAction(() => {
+      if (game.onStatusAction) {
+        game.onStatusAction();
+      } else if (game.onRestart) {
+        game.onRestart();
+      } else {
+        game.loadDefaultState();
+      }
+    });
   };
 
   const snap = async (): Promise<Uint8Array> => {
@@ -504,6 +528,18 @@ export async function bootCartridge(
       }
       return;
     }
+    if (
+      !statusEl.hidden &&
+      (e.code === 'Enter' || e.code === 'Space') &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !isEditableTarget(e.target)
+    ) {
+      e.preventDefault();
+      triggerStatusAction();
+      return;
+    }
     input.keysDown.add(e.code);
   };
 
@@ -551,7 +587,7 @@ export async function bootCartridge(
 
   const onRestartClick = (e: MouseEvent): void => {
     e.stopPropagation();
-    restart();
+    triggerStatusAction();
   };
 
   window.addEventListener('keydown', onKeyDown);
@@ -615,6 +651,7 @@ export async function bootCartridge(
     isPaused: () => paused,
     resume,
     restart,
+    triggerStatusAction,
     stepOnce,
     snap,
     destroy,

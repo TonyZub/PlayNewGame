@@ -78,4 +78,16 @@ export interface CartridgeGame {
 
   /** Опционально: данные баннера Game Over / Victory (null во время активной игры). */
   getStatusOverlay?(): CartridgeStatusOverlay | null;
+
+  /**
+   * Опционально: действие главной кнопки баннера `#png-status` (и `Enter`/`Space`, когда баннер видим).
+   * Если не задан, рантайм вызывает `onRestart?.() ?? loadDefaultState()`.
+   */
+  onStatusAction?(): void;
+
+  /**
+   * Опционально: действие горячей клавиши `R` (например, перезапуск текущего уровня).
+   * Если не задан, рантайм вызывает `loadDefaultState()`.
+   */
+  onRestart?(): void;
 }

@@ -573,4 +573,155 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
     expect(getState().tick).toBe(1);
     expect(handle.statusEl.hidden).toBe(true);
   });
+
+  it('invokes onStatusAction() on #png-restart click / Enter / Space and onRestart() on KeyR without losing level progress', async () => {
+    let level = 1;
+    let levelTick = 0;
+    let status: 'playing' | 'won' | 'lost' = 'playing';
+    let defaultCalls = 0;
+    let statusActionCalls = 0;
+    let restartCalls = 0;
+    let renders = 0;
+
+    const multiLevelGame: CartridgeGame = {
+      meta: {
+        id: 'multi',
+        title: 'Multi-Level Tower',
+        version: 1,
+        resolution: [16, 12],
+        controlsHint: 'R: retry level',
+      },
+      init() {},
+      loadDefaultState() {
+        defaultCalls += 1;
+        level = 1;
+        levelTick = 0;
+        status = 'playing';
+      },
+      step() {
+        levelTick += 1;
+      },
+      render() {
+        renders += 1;
+      },
+      serializeState() {
+        return new Uint8Array([level, levelTick]);
+      },
+      deserializeState(bytes: Uint8Array) {
+        level = bytes[0] ?? 1;
+        levelTick = bytes[1] ?? 0;
+      },
+      getStatusOverlay() {
+        if (status === 'won') {
+          return {
+            title: `Level ${level}/5 Complete!`,
+            actionLabel: 'Next Level (Enter)',
+          };
+        }
+        if (status === 'lost') {
+          return {
+            title: `Level ${level}/5 Failed`,
+            actionLabel: 'Retry Level (R)',
+          };
+        }
+        return null;
+      },
+      onStatusAction() {
+        statusActionCalls += 1;
+        if (status === 'won') {
+          level = level < 5 ? level + 1 : 1;
+        }
+        levelTick = 0;
+        status = 'playing';
+      },
+      onRestart() {
+        restartCalls += 1;
+        levelTick = 0;
+        status = 'playing';
+      },
+    };
+
+    const handle = await bootCartridge(multiLevelGame, {
+      autoStart: true,
+      captureRgb: () => makeRgb(16, 12, 9),
+      onSnapDownload: () => {},
+    });
+    cleanup = () => handle.destroy();
+
+    expect(defaultCalls).toBe(1);
+    expect(level).toBe(1);
+
+    // Во время активной игры Space проходит в input.keysDown и не вызывает onStatusAction
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' }));
+    expect(handle.input.keysDown.has('Space')).toBe(true);
+    expect(statusActionCalls).toBe(0);
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space' }));
+
+    // Победа на уровне 1 -> клик по #png-restart вызывает onStatusAction() и переводит на уровень 2
+    status = 'won';
+    handle.stepOnce();
+    expect(handle.statusEl.hidden).toBe(false);
+    expect(handle.restartButton.textContent).toBe('Next Level (Enter)');
+
+    const rendersBeforeClick = renders;
+    handle.restartButton.click();
+    expect(statusActionCalls).toBe(1);
+    expect(restartCalls).toBe(0);
+    expect(defaultCalls).toBe(1);
+    expect(level).toBe(2);
+    expect(levelTick).toBe(0);
+    expect(handle.statusEl.hidden).toBe(true);
+    expect(renders).toBeGreaterThan(rendersBeforeClick);
+
+    // Победа на уровне 2 -> нажатие Enter при открытом #png-status переводит на уровень 3
+    status = 'won';
+    handle.stepOnce();
+    expect(handle.statusEl.hidden).toBe(false);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', cancelable: true }));
+    expect(statusActionCalls).toBe(2);
+    expect(level).toBe(3);
+    expect(handle.statusEl.hidden).toBe(true);
+    expect(handle.input.keysDown.has('Enter')).toBe(false);
+
+    // Победа на уровне 3 -> нажатие Space при открытом #png-status переводит на уровень 4 без утечки Space
+    status = 'won';
+    handle.stepOnce();
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', cancelable: true }));
+    expect(statusActionCalls).toBe(3);
+    expect(level).toBe(4);
+    expect(handle.statusEl.hidden).toBe(true);
+    expect(handle.input.keysDown.has('Space')).toBe(false);
+
+    // Поражение на уровне 4 -> KeyR вызывает onRestart() (остаётся на уровне 4, НЕ сбрасывает на уровень 1)
+    handle.stepOnce();
+    status = 'lost';
+    handle.stepOnce();
+    expect(handle.statusEl.hidden).toBe(false);
+    expect(levelTick).toBe(2);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR', cancelable: true }));
+    expect(restartCalls).toBe(1);
+    expect(defaultCalls).toBe(1);
+    expect(level).toBe(4);
+    expect(levelTick).toBe(0);
+    expect(handle.statusEl.hidden).toBe(true);
+
+    // Fallback: если onStatusAction не задан, но задан onRestart, клик #png-restart вызывает onRestart()
+    handle.destroy();
+    delete multiLevelGame.onStatusAction;
+    const handle2 = await bootCartridge(multiLevelGame, {
+      autoStart: true,
+      captureRgb: () => makeRgb(16, 12, 9),
+      onSnapDownload: () => {},
+    });
+    cleanup = () => handle2.destroy();
+    level = 3;
+    status = 'lost';
+    handle2.stepOnce();
+    expect(handle2.statusEl.hidden).toBe(false);
+    handle2.restartButton.click();
+    expect(restartCalls).toBe(2);
+    expect(level).toBe(3);
+    expect(handle2.statusEl.hidden).toBe(true);
+  });
 });

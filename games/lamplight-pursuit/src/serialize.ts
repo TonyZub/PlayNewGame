@@ -110,6 +110,9 @@ export function serializeWorld(state: WorldState): Uint8Array {
     w.writeBits(s.currentNode & 0x3ff, 10);
     w.writeBits(s.targetNode & 0x3ff, 10);
     w.writeBits((s.activeEdge + 1) & 0xfff, 12);
+    w.writeBits(Math.min(255, Math.max(0, s.stuckTicks | 0)), 8);
+    w.writeBits((s.avoidEdge + 1) & 0xfff, 12);
+    w.writeFixed(s.avoidTimer, 0, 3, 8);
 
     const pathLen = Math.min(s.pathLen, MAX_PATH_LEN);
     w.writeBits(pathLen, 5);
@@ -226,6 +229,9 @@ export function deserializeWorld(state: WorldState, bytes: Uint8Array): boolean 
     s.currentNode = r.readBits(10);
     s.targetNode = r.readBits(10);
     s.activeEdge = r.readBits(12) - 1;
+    s.stuckTicks = r.readBits(8);
+    s.avoidEdge = r.readBits(12) - 1;
+    s.avoidTimer = r.readFixed(0, 3, 8);
 
     s.pathLen = r.readBits(5);
     s.pathIdx = r.readBits(5);

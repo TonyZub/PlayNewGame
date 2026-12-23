@@ -66,6 +66,9 @@ export interface StalkerState {
   path: Int16Array; // последовательность ID узлов (фиксированный буфер MAX_PATH_LEN)
   pathLen: number;
   pathIdx: number;
+  stuckTicks: number;
+  avoidEdge: number; // -1 если нет временно исключённого ребра
+  avoidTimer: number;
   jumpT: number;
   jumpDuration: number;
   jumpStartX: number;
@@ -138,6 +141,9 @@ export function createEmptyStalker(id: number): StalkerState {
     path: new Int16Array(MAX_PATH_LEN),
     pathLen: 0,
     pathIdx: 0,
+    stuckTicks: 0,
+    avoidEdge: -1,
+    avoidTimer: 0,
     jumpT: 0,
     jumpDuration: 0,
     jumpStartX: 0,

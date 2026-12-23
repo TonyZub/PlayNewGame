@@ -1,8 +1,9 @@
 /**
  * Адаптер 2D-навигации для Lamplight Pursuit поверх @playnewgame/proc-kit/nav2d.
  * Конвертирует координаты ног (верх платформы в nav2d) <-> центра корпуса преследователя
- * (y_center = y_feet - STALKER_RADIUS), отбраковывает рёбра, пересекающие стены/платформы,
- * и собирает debug-оверлей графа + маршрутов.
+ * (y_center = y_feet - STALKER_RADIUS), вычисляет физически точную параболическую дугу
+ * с запасом высоты над целевой платформой (чтобы хищник заходил сверху и не цеплял край AABB),
+ * отбраковывает рёбра с коллизиями и собирает debug-оверлей графа + маршрутов.
  */
 
 import {
@@ -36,7 +37,7 @@ export interface NavEdge {
   readonly kind: NavEdgeKind;
   readonly cost: number;
   readonly duration: number;
-  /** Мировая координата Y вершины дуги для центра корпуса преследователя. */
+  /** Мировая координата Y вершины баллистической дуги для центра корпуса преследователя. */
   readonly apexY: number;
 }
 
@@ -47,13 +48,31 @@ export interface NavGraph {
   readonly adjacency: readonly (readonly number[])[];
   /** 1 = узел строго внутри стен и не пересекает статические платформы. */
   readonly validNodes: Uint8Array;
-  /** 1 = траектория ребра чиста от стен и статических платформ по всей дуге. */
+  /** 1 = баллистическая траектория ребра чиста от стен и статических платформ по всей дуге. */
   readonly validEdges: Uint8Array;
 }
 
 export type EdgePenaltyFn = (edge: NavEdge, fromNode: NavNode, toNode: NavNode) => number;
 
 const CLEAR_EPS = 0.05;
+
+/**
+ * Вычисляет координату Y на точной баллистической параболе от startY до endY
+ * с вершиной apexY <= min(startY, endY) при нормированном времени u in [0, 1].
+ * При прыжке вверх вершина смещена ближе к цели, поэтому хищник заходит на целевую
+ * платформу строго СВЕРХУ и не врезается боком в её край.
+ */
+export function evalBallisticY(startY: number, endY: number, apexY: number, u: number): number {
+  const topY = Math.min(startY, endY);
+  const clampedApex = Math.min(apexY, topY - 4);
+  const h0 = Math.max(0.5, startY - clampedApex);
+  const h1 = Math.max(0.5, endY - clampedApex);
+  const s0 = Math.sqrt(h0);
+  const s1 = Math.sqrt(h1);
+  const b = -2 * (h0 + s0 * s1);
+  const c = (s0 + s1) * (s0 + s1);
+  return startY + b * u + c * u * u;
+}
 
 function isBoxInsideMineAndClearStatic(
   cx: number,
@@ -89,23 +108,58 @@ function isArcClearStatic(
   level: LevelData,
   solidIndexByPlatform: readonly number[],
 ): boolean {
-  const samples = kind === 'walk' ? 6 : 12;
-  const lift = kind === 'walk' ? 0 : Math.max(0, Math.min(a.y, b.y) - apexY);
-  const checkRadius = STALKER_RADIUS - 1.0;
+  const samples = kind === 'walk' ? 6 : 16;
+  const checkRadius = STALKER_RADIUS - 0.5;
   const fromSolid = solidIndexByPlatform[a.platformId] ?? -1;
   const toSolid = solidIndexByPlatform[b.platformId] ?? -1;
 
   for (let s = 1; s < samples; s++) {
     const u = s / samples;
     const px = a.x + (b.x - a.x) * u;
-    const py = a.y + (b.y - a.y) * u - 4 * lift * u * (1 - u);
+    const py = kind === 'walk' ? a.y + (b.y - a.y) * u : evalBallisticY(a.y, b.y, apexY, u);
+
+    // Игнорируем только стартовую платформу в самый момент отрыва (s=1)
+    // и целевую платформу в самый момент касания (s=samples-1), а не по всей дуге!
     const ignoreIdx =
-      kind === 'walk' ? fromSolid : s <= 2 ? fromSolid : s >= samples - 2 ? toSolid : -1;
+      kind === 'walk' ? fromSolid : s === 1 ? fromSolid : s === samples - 1 ? toSolid : -1;
+
     if (!isBoxInsideMineAndClearStatic(px, py, checkRadius, level, level.solids, ignoreIdx)) {
       return false;
     }
   }
   return true;
+}
+
+/**
+ * Подбирает безопасную вершину дуги apexY для прыжка/падения с достаточным запасом над целевой платформой.
+ * Возвращает валидный apexY или NaN, если чистой дуги без столкновений не существует.
+ */
+function resolveSafeArcApex(
+  a: NavNode,
+  b: NavNode,
+  rawApexY: number,
+  kind: NavEdgeKind,
+  level: LevelData,
+  solidIndexByPlatform: readonly number[],
+): number {
+  if (kind === 'walk') {
+    return isArcClearStatic(a, b, a.y, 'walk', level, solidIndexByPlatform) ? a.y : Number.NaN;
+  }
+
+  const topY = Math.min(a.y, b.y);
+  const candidates: number[] =
+    kind === 'fall'
+      ? [topY - 22, topY - 34, topY - 14]
+      : [Math.min(rawApexY, topY - 38), topY - 52, topY - 26, topY - 68];
+
+  for (let i = 0; i < candidates.length; i++) {
+    const apex = Math.fround(candidates[i]);
+    if (apex < MINE_WALL_THICKNESS + STALKER_RADIUS + 2) continue;
+    if (isArcClearStatic(a, b, apex, kind, level, solidIndexByPlatform)) {
+      return apex;
+    }
+  }
+  return Number.NaN;
 }
 
 /**
@@ -150,33 +204,52 @@ export function buildMineNavGraph(level: LevelData): NavGraph {
       : 0;
   }
 
-  const edges: NavEdge[] = raw.edges.map((e: ProcNavEdge) => {
-    const baseApex = e.apexY - STALKER_RADIUS;
-    // Для падений добавляем небольшой вынос вверх (12 px), чтобы хищник чисто сходил с края уступа
-    const apexY = e.type === 'fall' ? Math.min(nodes[e.from].y, nodes[e.to].y) - 12 : baseApex;
-    return {
+  const edges: NavEdge[] = [];
+  const validEdges = new Uint8Array(raw.edges.length);
+  const adjacency: number[][] = Array.from({ length: nodes.length }, () => []);
+
+  for (let i = 0; i < raw.edges.length; i++) {
+    const e: ProcNavEdge = raw.edges[i];
+    const fromNode = nodes[e.from];
+    const toNode = nodes[e.to];
+    const rawApex = e.apexY - STALKER_RADIUS;
+
+    let chosenApex = Math.fround(rawApex);
+    if (validNodes[e.from] && validNodes[e.to]) {
+      const safeApex = resolveSafeArcApex(
+        fromNode,
+        toNode,
+        rawApex,
+        e.type,
+        level,
+        solidIndexByPlatform,
+      );
+      if (!Number.isNaN(safeApex)) {
+        chosenApex = safeApex;
+        validEdges[i] = 1;
+        adjacency[e.from].push(i);
+      }
+    }
+
+    // Длительность прыжка согласована с физическим временем параболы
+    let dur = Math.max(0.12, e.duration);
+    if (e.type !== 'walk' && validEdges[i]) {
+      const h0 = Math.max(4, fromNode.y - chosenApex);
+      const h1 = Math.max(4, toNode.y - chosenApex);
+      const tPhys = Math.sqrt((2 * h0) / STALKER_GRAVITY) + Math.sqrt((2 * h1) / STALKER_GRAVITY);
+      const tHoriz = Math.abs(toNode.x - fromNode.x) / 270;
+      dur = Math.max(0.24, Math.min(0.95, Math.max(tPhys, tHoriz)));
+    }
+
+    edges.push({
       id: e.id,
       from: e.from,
       to: e.to,
       kind: e.type,
       cost: Math.fround(e.cost),
-      duration: Math.fround(Math.max(0.12, e.duration)),
-      apexY: Math.fround(apexY),
-    };
-  });
-
-  const validEdges = new Uint8Array(edges.length);
-  const adjacency: number[][] = Array.from({ length: nodes.length }, () => []);
-  for (let i = 0; i < edges.length; i++) {
-    const e = edges[i];
-    if (!validNodes[e.from] || !validNodes[e.to]) continue;
-    if (
-      !isArcClearStatic(nodes[e.from], nodes[e.to], e.apexY, e.kind, level, solidIndexByPlatform)
-    ) {
-      continue;
-    }
-    validEdges[i] = 1;
-    adjacency[e.from].push(i);
+      duration: Math.fround(dur),
+      apexY: chosenApex,
+    });
   }
 
   return {
@@ -191,22 +264,37 @@ export function buildMineNavGraph(level: LevelData): NavGraph {
 
 /**
  * Находит ближайший валидный узел графа к мировой точке центра корпуса (x, y).
+ * Если preferSameElevation = true, сначала ищет узел на той же высоте (|dy| <= 14 px),
+ * чтобы стоящий на платформе хищник не «привязывался» к узлу другого яруса.
  */
-export function findNearestNavNode(graph: NavGraph, x: number, y: number): number {
-  let best = -1;
-  let bestSq = Infinity;
+export function findNearestNavNode(
+  graph: NavGraph,
+  x: number,
+  y: number,
+  preferSameElevation = false,
+): number {
+  let bestSame = -1;
+  let bestSameSq = Infinity;
+  let bestAny = -1;
+  let bestAnySq = Infinity;
+
   for (let i = 0; i < graph.nodes.length; i++) {
     if (!graph.validNodes[i]) continue;
     const n = graph.nodes[i];
     const dx = n.x - x;
     const dy = n.y - y;
     const dSq = dx * dx + dy * dy;
-    if (dSq < bestSq) {
-      bestSq = dSq;
-      best = n.id;
+    if (preferSameElevation && Math.abs(dy) <= 14 && dSq < bestSameSq) {
+      bestSameSq = dSq;
+      bestSame = n.id;
+    }
+    if (dSq < bestAnySq) {
+      bestAnySq = dSq;
+      bestAny = n.id;
     }
   }
-  return best >= 0 ? best : 0;
+  if (preferSameElevation && bestSame >= 0) return bestSame;
+  return bestAny >= 0 ? bestAny : 0;
 }
 
 /**
@@ -231,7 +319,7 @@ export function findEdgeBetween(graph: NavGraph, fromId: number, toId: number): 
 
 /**
  * Детерминированный A* поверх @playnewgame/proc-kit/nav2d с отбраковкой невалидных рёбер
- * и динамическими штрафами (фланги / свет / активные баррикады).
+ * и динамическими штрафами (фланги / свет / активные баррикады / временно избегаемое ребро).
  */
 export function findNavPath(
   graph: NavGraph,

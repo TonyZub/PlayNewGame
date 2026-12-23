@@ -270,6 +270,122 @@ describe('Lamplight Pursuit — showcase, physics, AI, and deterministic seriali
     }
   });
 
+  it('prevents stalkers from getting stuck or freezing over 900 ticks of multi-tier chase', () => {
+    const audio = createNoopAudio();
+    const state = createWorldState();
+    const graph = buildMineNavGraph(state.level);
+    setupShowcaseStalkers(state, graph);
+
+    const immobileStreak = new Int32Array(state.stalkers.length);
+    const maxImmobileStreak = new Int32Array(state.stalkers.length);
+    const totalMoved = new Float64Array(state.stalkers.length);
+
+    // Герой меняет ярусы каждые 300 тиков (Ярус 3 -> Ярус 2 -> Ярус 1), чтобы хищники постоянно строили и проходили маршруты
+    const heroWaypoints = [
+      { x: 455, y: 1124 - 21 },
+      { x: 410, y: 956 - 21 },
+      { x: 960, y: 768 - 21 },
+    ];
+
+    for (let t = 0; t < 900; t++) {
+      if (t === 0 || t === 300 || t === 600) {
+        const wp = heroWaypoints[Math.floor(t / 300)];
+        state.hero.x = wp.x;
+        state.hero.y = wp.y;
+        state.hero.vx = 0;
+        state.hero.vy = 0;
+        state.hero.onGround = true;
+      }
+
+      // Фонарь выключен/слабый (oil = 0), чтобы проверять чистое преследование без пауз от ослепления
+      state.hero.oil = 0;
+      state.outcome = OUTCOME_PLAYING;
+
+      stepStalkers(state, graph, FIXED_DT, audio);
+      state.tick++;
+
+      for (let i = 0; i < state.stalkers.length; i++) {
+        const s = state.stalkers[i];
+        expect(
+          isStalkerPenetratingSolids(
+            s.x,
+            s.y,
+            state.level.solids,
+            state.barricadeIntact,
+            state.level.width,
+            state.level.height,
+          ),
+        ).toBe(false);
+
+        const stepDist = Math.hypot(s.x - s.prevX, s.y - s.prevY);
+        totalMoved[i] += stepDist;
+
+        const distToHero = Math.hypot(s.x - state.hero.x, s.y - state.hero.y);
+        if (s.mode !== STALKER_BLINDED && distToHero > 40) {
+          if (stepDist < 0.6) {
+            immobileStreak[i]++;
+            if (immobileStreak[i] > maxImmobileStreak[i]) {
+              maxImmobileStreak[i] = immobileStreak[i];
+            }
+          } else {
+            immobileStreak[i] = 0;
+          }
+        } else {
+          immobileStreak[i] = 0;
+        }
+      }
+    }
+
+    for (let i = 0; i < state.stalkers.length; i++) {
+      expect(maxImmobileStreak[i]).toBeLessThanOrEqual(90);
+      expect(totalMoved[i]).toBeGreaterThan(600);
+    }
+  });
+
+  it('allows stalkers to cleanly jump up and climb onto higher platforms when hero is above', () => {
+    const audio = createNoopAudio();
+    const state = createWorldState();
+    const graph = buildMineNavGraph(state.level);
+    setupShowcaseStalkers(state, graph);
+
+    // Герой на Ярусе 1 справа (y = 768), хищник #0 стартует на Ярусе 3 справа (y = 1104)
+    state.hero.x = 940;
+    state.hero.y = 768 - 21;
+    state.hero.vx = 0;
+    state.hero.vy = 0;
+    state.hero.onGround = true;
+    state.hero.oil = 0;
+
+    const s0 = state.stalkers[0];
+    const startY = s0.y; // 1088
+    let highestY = startY;
+
+    for (let t = 0; t < 360; t++) {
+      state.outcome = OUTCOME_PLAYING;
+      stepStalkers(state, graph, FIXED_DT, audio);
+      state.tick++;
+
+      expect(
+        isStalkerPenetratingSolids(
+          s0.x,
+          s0.y,
+          state.level.solids,
+          state.barricadeIntact,
+          state.level.width,
+          state.level.height,
+        ),
+      ).toBe(false);
+
+      if (s0.y < highestY) {
+        highestY = s0.y;
+      }
+    }
+
+    // Хищник реально допрыгивает на более высокие ярусы (сокращая вертикальный разрыв минимум на 150 px)
+    expect(startY - highestY).toBeGreaterThanOrEqual(150);
+    expect(s0.y).toBeLessThan(960);
+  });
+
   it('supports coyote-time, jump-buffer, wall-jump, oil pickup, barricade burning, and beacon victory', () => {
     const audio = createNoopAudio();
     const state = createWorldState();

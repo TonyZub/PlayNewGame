@@ -1,8 +1,8 @@
 /**
  * ИИ 4 теневых преследователей на графе 2D-навигации (nav2d):
- * преследование с прыжками через пропасти, фланговые обходы,
- * жёсткое разрешение коллизий со стенами и платформами (без туннелирования),
- * реакция «ослепления» и отступления под лучом фонаря, обновление Verlet.
+ * преследование с точными баллистическими прыжками через пропасти (evalBallisticY),
+ * фланговые обходы, жёсткое разрешение коллизий со стенами и платформами без залипаний,
+ * детерминированный anti-stuck, ослепление под лучом фонаря и Verlet.
  */
 
 import type { GameAudio } from './audio-adapter';
@@ -22,6 +22,7 @@ import {
 } from './constants';
 import { isSolidActive, MINE_WALL_THICKNESS, type SolidBlock } from './level';
 import {
+  evalBallisticY,
   findEdgeBetween,
   findNavPath,
   findNearestNavNode,
@@ -43,10 +44,31 @@ import type { StalkerState, WorldState } from './state';
 import { resetStalkerVerlet, stepStalkerVerlet } from './verlet';
 
 const COLLISION_EPS = 0.02;
+const X_SKIN_Y = 0.5;
+const Y_SKIN_X = 0.25;
+const STUCK_TICK_LIMIT = 45;
 
 function overlapsSolid(x: number, y: number, radius: number, b: SolidBlock, eps = 0): boolean {
   const r = radius - eps;
   return x + r > b.x && x - r < b.x + b.w && y + r > b.y && y - r < b.y + b.h;
+}
+
+function overlapsSolidXPass(x: number, y: number, radius: number, b: SolidBlock): boolean {
+  return (
+    x + radius > b.x &&
+    x - radius < b.x + b.w &&
+    y + radius - X_SKIN_Y > b.y &&
+    y - radius + X_SKIN_Y < b.y + b.h
+  );
+}
+
+function overlapsSolidYPass(x: number, y: number, radius: number, b: SolidBlock): boolean {
+  return (
+    x + radius - Y_SKIN_X > b.x &&
+    x - radius + Y_SKIN_X < b.x + b.w &&
+    y + radius > b.y &&
+    y - radius < b.y + b.h
+  );
 }
 
 /**
@@ -111,7 +133,9 @@ interface StalkerMoveResult {
 
 /**
  * Перемещает преследователя к (targetX, targetY) с сабстепами и раздельным разрешением AABB по X/Y,
- * а также жёстким удержанием внутри стен шахты. Исключает туннелирование и проскальзывание сквозь блоки.
+ * а также жёстким удержанием внутри стен шахты.
+ * Вертикальный допуск X_SKIN_Y предотвращает зацепление за пол при ходьбе;
+ * allowLedgeStep плавно поднимает хищника на верхний край платформы при касании верхних 12 px при посадке.
  */
 function moveStalkerWithCollisions(
   s: StalkerState,
@@ -121,6 +145,7 @@ function moveStalkerWithCollisions(
   barricadeIntact: Float32Array,
   worldW: number,
   worldH: number,
+  allowLedgeStep = false,
 ): StalkerMoveResult {
   const totalDx = targetX - s.x;
   const totalDy = targetY - s.y;
@@ -139,7 +164,7 @@ function moveStalkerWithCollisions(
   let onGround = false;
 
   for (let step = 0; step < substeps; step++) {
-    // 1. Ось X
+    // 1. Ось X (с вертикальным допуском X_SKIN_Y, чтобы не цеплять пол под ногами)
     if (stepDx !== 0) {
       const nextX = Math.fround(s.x + stepDx);
       if (nextX < minX) {
@@ -155,7 +180,27 @@ function moveStalkerWithCollisions(
       for (let i = 0; i < solids.length; i++) {
         const b = solids[i];
         if (!isSolidActive(b, barricadeIntact)) continue;
-        if (overlapsSolid(s.x, s.y, STALKER_RADIUS, b)) {
+        if (overlapsSolidXPass(s.x, s.y, STALKER_RADIUS, b)) {
+          // Мягкий заход на край целевой платформы, если задели лишь верхние <= 12 px уступа
+          const lipDepth = s.y + STALKER_RADIUS - b.y;
+          if (
+            allowLedgeStep &&
+            lipDepth > 0 &&
+            lipDepth <= 12 &&
+            !isStalkerPenetratingSolids(
+              s.x,
+              Math.fround(b.y - STALKER_RADIUS),
+              solids,
+              barricadeIntact,
+              worldW,
+              worldH,
+            )
+          ) {
+            s.y = Math.fround(b.y - STALKER_RADIUS);
+            onGround = true;
+            continue;
+          }
+
           if (stepDx > 0) {
             s.x = Math.fround(b.x - STALKER_RADIUS);
           } else {
@@ -166,7 +211,7 @@ function moveStalkerWithCollisions(
       }
     }
 
-    // 2. Ось Y
+    // 2. Ось Y (с горизонтальным допуском Y_SKIN_X, чтобы не цеплять стену при скольжении)
     if (stepDy !== 0) {
       const nextY = Math.fround(s.y + stepDy);
       if (nextY < minY) {
@@ -183,7 +228,7 @@ function moveStalkerWithCollisions(
       for (let i = 0; i < solids.length; i++) {
         const b = solids[i];
         if (!isSolidActive(b, barricadeIntact)) continue;
-        if (overlapsSolid(s.x, s.y, STALKER_RADIUS, b)) {
+        if (overlapsSolidYPass(s.x, s.y, STALKER_RADIUS, b)) {
           if (stepDy > 0) {
             s.y = Math.fround(b.y - STALKER_RADIUS);
             onGround = true;
@@ -206,6 +251,7 @@ function moveStalkerWithCollisions(
 
 /**
  * Гарантирует, что преследователь находится строго внутри стен шахты и вне любых активных блоков.
+ * При малом проникновении сверху (<= 14 px) выталкивает наверх платформы, не замораживая движение.
  */
 function enforceStalkerClearance(
   s: StalkerState,
@@ -224,7 +270,7 @@ function enforceStalkerClearance(
   if (s.y < minY) s.y = minY;
   else if (s.y > maxY) s.y = maxY;
 
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
     let pushed = false;
     for (let i = 0; i < solids.length; i++) {
       const b = solids[i];
@@ -237,7 +283,7 @@ function enforceStalkerClearance(
       const penBottom = b.y + b.h - (s.y - STALKER_RADIUS);
       const minPen = Math.min(penLeft, penRight, penTop, penBottom);
 
-      if (minPen === penTop) {
+      if (minPen === penTop || (penTop <= 14 && penTop <= Math.min(penLeft, penRight) + 4)) {
         s.y = Math.fround(b.y - STALKER_RADIUS);
       } else if (minPen === penBottom) {
         s.y = Math.fround(b.y + b.h + STALKER_RADIUS);
@@ -276,27 +322,24 @@ function pickFlankTargetNode(state: WorldState, graph: NavGraph, stalker: Stalke
   let ty = hero.y;
 
   if (stalker.id === 1) {
-    // Перехватчик: целится вперёд по вектору скорости героя
     tx = hero.x + hero.vx * 0.48 + hero.facing * 90;
     ty = hero.y + hero.vy * 0.18;
   } else if (stalker.id === 2) {
-    // Верхний фланг: заходит сверху/сзади
     tx = hero.x - hero.facing * 130;
     ty = hero.y - 110;
   } else if (stalker.id === 3) {
-    // Боковой обход: смещён в сторону от других хищников
     tx = hero.x + (stalker.x < hero.x ? -110 : 110);
     ty = hero.y + 45;
   }
 
-  // Если преследователь уже совсем близко к герою — идём прямо на него
+  // Если преследователь уже близко к герою — идём прямо на него
   const distSq = (stalker.x - hero.x) ** 2 + (stalker.y - hero.y) ** 2;
-  if (distSq < 150 * 150) {
+  if (distSq < 180 * 180) {
     tx = hero.x;
     ty = hero.y;
   }
 
-  return findNearestNavNode(graph, tx, ty);
+  return findNearestNavNode(graph, tx, ty, false);
 }
 
 /**
@@ -330,17 +373,23 @@ function edgeHitsActiveBarricade(
 }
 
 /**
- * Пересчитывает маршрут преследователя по графу с учётом освещённых зон, занятых узлов и баррикад.
+ * Пересчитывает маршрут преследователя по графу с учётом освещённых зон, занятых узлов,
+ * активных баррикад и временно избегаемого ребра (avoidEdge).
  */
 export function replanStalker(state: WorldState, graph: NavGraph, stalker: StalkerState): void {
-  const startNode = findNearestNavNode(graph, stalker.x, stalker.y);
-  const goalNode = pickFlankTargetNode(state, graph, stalker);
+  const grounded = hasFloorUnder(stalker.x, stalker.y, state.level.solids, state.barricadeIntact);
+  const startNode = findNearestNavNode(graph, stalker.x, stalker.y, grounded);
+  let goalNode = pickFlankTargetNode(state, graph, stalker);
   stalker.currentNode = startNode;
+
+  // Если фланговая цель совпала со стартовым узлом, а герой далеко — целимся прямо в героя
+  if (goalNode === startNode) {
+    goalNode = findNearestNavNode(graph, state.hero.x, state.hero.y, false);
+  }
 
   const origin = getLanternOrigin(state.hero);
   const lantern = getLanternParams(state.hero);
 
-  // Собираем узлы, по которым уже идут другие хищники, чтобы развести маршруты по флангам
   const occupiedNodes = new Set<number>();
   for (let i = 0; i < state.stalkers.length; i++) {
     const other = state.stalkers[i];
@@ -351,15 +400,19 @@ export function replanStalker(state: WorldState, graph: NavGraph, stalker: Stalk
     }
   }
 
-  const penaltyFn = (_edge: NavEdge, fromNode: NavNode, toNode: NavNode): number => {
+  const avoidId = stalker.avoidTimer > 0 ? stalker.avoidEdge : -1;
+
+  const penaltyFn = (edge: NavEdge, fromNode: NavNode, toNode: NavNode): number => {
     if (edgeHitsActiveBarricade(fromNode, toNode, state.level.solids, state.barricadeIntact)) {
       return Infinity;
     }
     let penalty = 0;
+    if (edge.id === avoidId) {
+      penalty += 900;
+    }
     if (occupiedNodes.has(toNode.id)) {
       penalty += 95;
     }
-    // Избегаем освещённых участков луча (особенно фланговые преследователи)
     const mx = (fromNode.x + toNode.x) * 0.5;
     const my = (fromNode.y + toNode.y) * 0.5;
     const lit = sampleLanternExposure(
@@ -380,7 +433,21 @@ export function replanStalker(state: WorldState, graph: NavGraph, stalker: Stalk
     return penalty;
   };
 
-  const path = findNavPath(graph, startNode, goalNode, penaltyFn);
+  let path = findNavPath(graph, startNode, goalNode, penaltyFn);
+
+  // Резервный поиск напрямую к герою без мягких штрафов (чтобы хищник не замирал с пустым путём)
+  if (path.length < 2) {
+    const directGoal = findNearestNavNode(graph, state.hero.x, state.hero.y, false);
+    if (directGoal !== startNode) {
+      path = findNavPath(graph, startNode, directGoal, (edge, fromNode, toNode) => {
+        if (edgeHitsActiveBarricade(fromNode, toNode, state.level.solids, state.barricadeIntact)) {
+          return Infinity;
+        }
+        return edge.id === avoidId ? 600 : 0;
+      });
+    }
+  }
+
   writePathToStalker(stalker, path);
   stalker.activeEdge = -1;
 }
@@ -478,8 +545,11 @@ export function setupShowcaseStalkers(state: WorldState, graph: NavGraph): void 
     s.blindness = snapFixed(cfg.blindness, 0, 1, 8);
     s.hissCooldown = 0;
     s.repathTimer = snapFixed(cfg.repathDelay, 0, 1, 8);
-    s.currentNode = findNearestNavNode(graph, s.x, s.y);
+    s.currentNode = findNearestNavNode(graph, s.x, s.y, true);
     s.activeEdge = -1;
+    s.stuckTicks = 0;
+    s.avoidEdge = -1;
+    s.avoidTimer = 0;
     s.jumpT = 0;
     s.jumpDuration = 0;
     s.jumpStartX = 0;
@@ -491,6 +561,49 @@ export function setupShowcaseStalkers(state: WorldState, graph: NavGraph): void 
     replanStalker(state, graph, s);
     resetStalkerVerlet(s, cfg.tailDx, cfg.tailDy);
   }
+}
+
+/**
+ * Детерминированный anti-stuck: если хищник не может завершить ребро или стоит на месте
+ * более STUCK_TICK_LIMIT тиков вне ослепления — помечает проблемное ребро, мягко отступает
+ * на 16 px в свободную сторону на платформе (или к ближайшему узлу) и перепланирует маршрут.
+ */
+function triggerAntiStuck(state: WorldState, graph: NavGraph, s: StalkerState): void {
+  const solids = state.level.solids;
+  const intact = state.barricadeIntact;
+  const worldW = state.level.width;
+  const worldH = state.level.height;
+
+  if (s.activeEdge >= 0) {
+    s.avoidEdge = s.activeEdge;
+    s.avoidTimer = snapFixed(2.2, 0, 3, 8);
+  }
+
+  // Пробуем отойти на 16 px к центру шахты (или в противоположную сторону), сохраняя опору
+  const preferDir = s.x < worldW * 0.5 ? 1 : -1;
+  const dirs = [preferDir, -preferDir];
+  for (let d = 0; d < dirs.length; d++) {
+    const dir = dirs[d];
+    const probeX = Math.fround(s.x + dir * 16);
+    if (
+      hasFloorUnder(probeX, s.y, solids, intact) &&
+      !isStalkerPenetratingSolids(probeX, s.y, solids, intact, worldW, worldH)
+    ) {
+      moveStalkerWithCollisions(s, probeX, s.y, solids, intact, worldW, worldH, true);
+      s.facing = dir;
+      break;
+    }
+  }
+
+  // Если всё ещё нет пути с текущей позиции — мягкий отскок вверх-вбок, чтобы сойти с застрявшего уступа
+  s.mode = STALKER_CHASE;
+  s.activeEdge = -1;
+  s.pathLen = 0;
+  s.pathIdx = 0;
+  s.stuckTicks = 0;
+  s.currentNode = findNearestNavNode(graph, s.x, s.y, true);
+  replanStalker(state, graph, s);
+  s.repathTimer = snapFixed(0.25, 0, 1, 8);
 }
 
 function advanceAlongEdge(
@@ -517,11 +630,12 @@ function advanceAlongEdge(
       intact,
       worldW,
       worldH,
+      false,
     );
     if (res.hitX) stalker.vx = 0;
     if (res.onGround) {
       stalker.vy = 0;
-      stalker.currentNode = findNearestNavNode(graph, stalker.x, stalker.y);
+      stalker.currentNode = findNearestNavNode(graph, stalker.x, stalker.y, true);
       stalker.repathTimer = 0;
     }
     return;
@@ -530,11 +644,34 @@ function advanceAlongEdge(
   stalker.vy = 0;
 
   if (stalker.pathLen < 2 || stalker.pathIdx >= stalker.pathLen - 1) {
-    // Дошли до конца пути: идём только горизонтально в пределах своей платформы (никакого полёта сквозь стены!)
+    // Дошли до конца пути: если герой на этой же высоте — преследуем его напрямую вдоль платформы
+    const hero = state.hero;
+    if (Math.abs(hero.y - stalker.y) <= 28 && Math.abs(hero.x - stalker.x) > 8) {
+      const dir = Math.sign(hero.x - stalker.x);
+      const step = STALKER_SPEED * dt;
+      const probeX = Math.fround(stalker.x + dir * (step + STALKER_RADIUS * 0.4));
+      if (hasFloorUnder(probeX, stalker.y, solids, intact)) {
+        const res = moveStalkerWithCollisions(
+          stalker,
+          Math.fround(stalker.x + dir * step),
+          stalker.y,
+          solids,
+          intact,
+          worldW,
+          worldH,
+          false,
+        );
+        stalker.vx = res.hitX ? 0 : Math.fround(dir * STALKER_SPEED);
+        stalker.facing = dir;
+        return;
+      }
+    }
+
+    // Иначе смещаемся к узлу currentNode на той же платформе и сразу перепланируемся
     const target = graph.nodes[stalker.currentNode];
-    if (target && Math.abs(target.y - stalker.y) <= 4) {
+    if (target && Math.abs(target.y - stalker.y) <= 10) {
       const dx = target.x - stalker.x;
-      if (Math.abs(dx) > 2) {
+      if (Math.abs(dx) > 4) {
         const step = Math.min(Math.abs(dx), STALKER_SPEED * dt);
         const dir = Math.sign(dx);
         const res = moveStalkerWithCollisions(
@@ -545,16 +682,16 @@ function advanceAlongEdge(
           intact,
           worldW,
           worldH,
+          false,
         );
         stalker.vx = res.hitX ? 0 : Math.fround(dir * STALKER_SPEED);
         stalker.facing = dir;
-      } else {
-        stalker.vx = 0;
+        return;
       }
-    } else {
-      stalker.vx = 0;
-      stalker.repathTimer = 0;
     }
+
+    stalker.vx = 0;
+    stalker.repathTimer = 0;
     return;
   }
 
@@ -573,9 +710,8 @@ function advanceAlongEdge(
   stalker.activeEdge = edgeId;
 
   if (edge.kind === 'walk') {
-    // Если платформа не совпадает по высоте — перепланируемся вместо прохода сквозь перекрытие
-    if (Math.abs(toNode.y - stalker.y) > 8) {
-      stalker.currentNode = findNearestNavNode(graph, stalker.x, stalker.y);
+    if (Math.abs(toNode.y - stalker.y) > 12) {
+      stalker.currentNode = findNearestNavNode(graph, stalker.x, stalker.y, true);
       stalker.pathLen = 0;
       stalker.repathTimer = 0;
       return;
@@ -594,8 +730,11 @@ function advanceAlongEdge(
         intact,
         worldW,
         worldH,
+        true,
       );
       if (res.hitX) {
+        stalker.avoidEdge = edgeId;
+        stalker.avoidTimer = snapFixed(1.8, 0, 3, 8);
         stalker.vx = 0;
         stalker.pathLen = 0;
         stalker.repathTimer = 0;
@@ -614,8 +753,11 @@ function advanceAlongEdge(
         intact,
         worldW,
         worldH,
+        false,
       );
       if (res.hitX) {
+        stalker.avoidEdge = edgeId;
+        stalker.avoidTimer = snapFixed(1.8, 0, 3, 8);
         stalker.vx = 0;
         stalker.pathLen = 0;
         stalker.repathTimer = 0;
@@ -625,8 +767,8 @@ function advanceAlongEdge(
       }
     }
   } else {
-    // Перед прыжком сначала аккуратно доходим до стартового узла ребра на текущей платформе
-    if (Math.abs(fromNode.y - stalker.y) <= 8 && Math.abs(fromNode.x - stalker.x) > 14) {
+    // Перед прыжком доходим до стартового узла ребра на текущей платформе
+    if (Math.abs(fromNode.y - stalker.y) <= 12 && Math.abs(fromNode.x - stalker.x) > 10) {
       const dir = Math.sign(fromNode.x - stalker.x);
       const step = Math.min(Math.abs(fromNode.x - stalker.x), STALKER_SPEED * dt);
       const res = moveStalkerWithCollisions(
@@ -637,8 +779,11 @@ function advanceAlongEdge(
         intact,
         worldW,
         worldH,
+        false,
       );
       if (res.hitX) {
+        stalker.avoidEdge = edgeId;
+        stalker.avoidTimer = snapFixed(1.8, 0, 3, 8);
         stalker.pathLen = 0;
         stalker.repathTimer = 0;
       } else {
@@ -648,14 +793,14 @@ function advanceAlongEdge(
       return;
     }
 
-    // Переходим в фазу прыжка/падения по проверенной параболической дуге
+    // Стартуем баллистический прыжок/спуск по проверенной дуге evalBallisticY
     stalker.mode = STALKER_JUMP;
     stalker.jumpStartX = stalker.x;
     stalker.jumpStartY = stalker.y;
     stalker.jumpEndX = toNode.x;
     stalker.jumpEndY = toNode.y;
     stalker.jumpApexY = edge.apexY;
-    stalker.jumpDuration = Math.fround(Math.max(0.22, edge.duration));
+    stalker.jumpDuration = Math.fround(Math.max(0.24, edge.duration));
     stalker.jumpT = 0;
     if (Math.abs(toNode.x - stalker.x) > 1) {
       stalker.facing = toNode.x > stalker.x ? 1 : -1;
@@ -664,7 +809,8 @@ function advanceAlongEdge(
 }
 
 /**
- * Шаг симуляции всех преследователей: проверка луча фонаря, навигация с коллизиями, прыжки, Verlet, контакт.
+ * Шаг симуляции всех преследователей: проверка луча фонаря, навигация с баллистическими прыжками
+ * и сабстеп-коллизиями, anti-stuck, Verlet и контакт с героем.
  */
 export function stepStalkers(
   state: WorldState,
@@ -688,6 +834,12 @@ export function stepStalkers(
 
     if (s.hissCooldown > 0) {
       s.hissCooldown = snapFixed(Math.max(0, s.hissCooldown - dt), 0, 2, 8);
+    }
+    if (s.avoidTimer > 0) {
+      s.avoidTimer = snapFixed(Math.max(0, s.avoidTimer - dt), 0, 3, 8);
+      if (s.avoidTimer <= 0) {
+        s.avoidEdge = -1;
+      }
     }
 
     // 1. Проверка попадания в концентрированный луч фонаря
@@ -722,47 +874,60 @@ export function stepStalkers(
 
     // 2. Движение по состояниям (все перемещения идут через moveStalkerWithCollisions)
     if (s.mode === STALKER_JUMP) {
-      // В прыжке идём по параболе через коллизионный сабстеп (при ударе о преграду прерываем прыжок)
       const timeScale = s.blindness >= STALKER_BLIND_THRESHOLD ? 0.72 : 1;
       s.jumpT = Math.fround(s.jumpT + dt * timeScale);
       const dur = Math.max(0.1, s.jumpDuration);
       const u = Math.min(1, s.jumpT / dur);
-      const lift = Math.max(0, Math.min(s.jumpStartY, s.jumpEndY) - s.jumpApexY);
 
       const desiredX = Math.fround(s.jumpStartX + (s.jumpEndX - s.jumpStartX) * u);
-      const desiredY = Math.fround(
-        s.jumpStartY + (s.jumpEndY - s.jumpStartY) * u - 4 * lift * u * (1 - u),
-      );
+      const desiredY = Math.fround(evalBallisticY(s.jumpStartY, s.jumpEndY, s.jumpApexY, u));
 
       const startX = s.x;
       const startY = s.y;
-      const res = moveStalkerWithCollisions(s, desiredX, desiredY, solids, intact, worldW, worldH);
+      const res = moveStalkerWithCollisions(
+        s,
+        desiredX,
+        desiredY,
+        solids,
+        intact,
+        worldW,
+        worldH,
+        u >= 0.65,
+      );
       s.vx = Math.fround((s.x - startX) / dt);
       s.vy = Math.fround((s.y - startY) / dt);
 
-      const blockedEarly = (res.hitX || res.hitY) && u < 0.92;
-      if (u >= 1 || blockedEarly) {
+      const reachedTarget =
+        u >= 1 || (u >= 0.75 && res.onGround && Math.abs(s.y - s.jumpEndY) <= 10);
+      const blockedEarly = !reachedTarget && (res.hitX || res.hitY) && u < 0.88;
+
+      if (reachedTarget || blockedEarly) {
         s.vx = 0;
         if (blockedEarly) {
           s.vy = Math.fround(Math.max(0, s.vy));
+          if (s.activeEdge >= 0) {
+            s.avoidEdge = s.activeEdge;
+            s.avoidTimer = snapFixed(1.8, 0, 3, 8);
+          }
           s.pathLen = 0;
-          s.currentNode = findNearestNavNode(graph, s.x, s.y);
+          s.currentNode = findNearestNavNode(graph, s.x, s.y, res.onGround);
         } else {
           s.vy = 0;
           if (s.pathIdx + 1 < s.pathLen) {
             s.pathIdx++;
             s.currentNode = s.path[s.pathIdx];
           } else {
-            s.currentNode = findNearestNavNode(graph, s.x, s.y);
+            s.currentNode = findNearestNavNode(graph, s.x, s.y, true);
           }
         }
         s.activeEdge = -1;
         s.mode = s.blindness >= STALKER_BLIND_THRESHOLD ? STALKER_BLINDED : STALKER_CHASE;
-        s.repathTimer = snapFixed(blockedEarly ? 0.14 : 0, 0, 1, 8);
+        s.repathTimer = snapFixed(blockedEarly ? 0.12 : 0, 0, 1, 8);
       }
     } else if (s.blindness >= STALKER_BLIND_THRESHOLD) {
-      // Ослеплён: если в воздухе — падает с гравитацией; на платформе — пятится от света в пределах платформы и стен
+      // Ослеплён: сбрасываем счётчик залипания (пауза от света — ожидаемое поведение)
       s.mode = STALKER_BLINDED;
+      s.stuckTicks = 0;
       const awayDir = s.x >= origin.x ? 1 : -1;
       s.facing = -awayDir;
 
@@ -776,17 +941,17 @@ export function stepStalkers(
           intact,
           worldW,
           worldH,
+          false,
         );
         s.vx = 0;
         if (res.onGround) {
           s.vy = 0;
-          s.currentNode = findNearestNavNode(graph, s.x, s.y);
+          s.currentNode = findNearestNavNode(graph, s.x, s.y, true);
         }
       } else {
         s.vy = 0;
         const step = STALKER_RETREAT_SPEED * dt * (0.4 + s.blindness * 0.6);
         const probeX = Math.fround(s.x + awayDir * (step + STALKER_RADIUS * 0.5));
-        // Не спрыгиваем вслепую с обрыва и не входим в стены/баррикады
         if (hasFloorUnder(probeX, s.y, solids, intact)) {
           const beforeX = s.x;
           moveStalkerWithCollisions(
@@ -797,9 +962,10 @@ export function stepStalkers(
             intact,
             worldW,
             worldH,
+            false,
           );
           s.vx = Math.fround((s.x - beforeX) / dt);
-          s.currentNode = findNearestNavNode(graph, s.x, s.y);
+          s.currentNode = findNearestNavNode(graph, s.x, s.y, true);
         } else {
           s.vx = 0;
         }
@@ -808,7 +974,7 @@ export function stepStalkers(
       // Активная охота по графу
       s.mode = STALKER_CHASE;
       s.repathTimer = snapFixed(Math.max(0, s.repathTimer - dt), 0, 1, 8);
-      if (s.repathTimer <= 0 || s.pathIdx >= s.pathLen - 1) {
+      if (s.repathTimer <= 0 || s.pathLen < 2 || s.pathIdx >= s.pathLen - 1) {
         if (hasFloorUnder(s.x, s.y, solids, intact)) {
           replanStalker(state, graph, s);
           s.repathTimer = snapFixed(0.32 + (i % 2) * 0.08, 0, 1, 8);
@@ -819,6 +985,19 @@ export function stepStalkers(
 
     // Финальная страховка: ни один хищник не может оказаться за стеной или внутри твёрдого блока
     enforceStalkerClearance(s, solids, intact, worldW, worldH);
+
+    // Детерминированный anti-stuck при активном преследовании вне ослепления
+    if (s.mode !== STALKER_BLINDED) {
+      const moved = Math.hypot(s.x - s.prevX, s.y - s.prevY);
+      if (moved < 0.75) {
+        s.stuckTicks = Math.min(255, s.stuckTicks + 1);
+        if (s.stuckTicks >= STUCK_TICK_LIMIT) {
+          triggerAntiStuck(state, graph, s);
+        }
+      } else {
+        s.stuckTicks = 0;
+      }
+    }
 
     // 3. Обновляем Verlet хвоста и конечностей
     stepStalkerVerlet(s, state.tick, hero.x, hero.y, dt);

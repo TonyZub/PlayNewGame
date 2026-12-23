@@ -37,4 +37,36 @@ export type {
   PngChunkInput,
   PngFilterMode,
 } from './png-codec';
+export {
+  HTML_RESET_GUARD,
+  MAX_SANITIZE_ATTEMPTS,
+  PNG_ENGINE_ELEMENT_ID,
+  PNG_STATE_ELEMENT_ID,
+  base64ToBytes,
+  buildPolyglotCartridge,
+  buildPolyglotTail,
+  bytesToBase64,
+  escapeInlineScript,
+  parsePolyglot,
+  verifyPolyglotHtml,
+} from './polyglot';
+export type {
+  BuildPolyglotOptions,
+  BuiltPolyglot,
+  HtmlDocumentLike,
+  HtmlElementLike,
+  HtmlParser,
+  ParsedPolyglot,
+  PolyglotSections,
+  PolyglotTail,
+  PolyglotVerifyResult,
+} from './polyglot';
+export {
+  FIXED_DT,
+  PNG_CANVAS_ELEMENT_ID,
+  PNG_SNAP_BUTTON_ID,
+  bootCartridge,
+  captureCanvasRgb,
+} from './runtime';
+export type { BootCartridgeOptions, CartridgeRuntimeHandle } from './runtime';
 export type { CartridgeGame, CartridgeMeta, InputSnapshot } from './types';

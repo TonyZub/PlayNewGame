@@ -1,0 +1,347 @@
+/**
+ * Автономный рантайм внутри PNG/HTML-картриджа: очистка DOM от мусорных байт PNG,
+ * загрузка состояния из #png-state, цикл fixed-timestep (1/60), сбор InputSnapshot
+ * и Quine-пересохранение (Snap / F9).
+ * Источник требований: docs/SPEC.md §3.3, §3.5.
+ */
+
+import { decodePnGmPayload, rgbaToRgb } from './png-codec';
+import {
+  PNG_ENGINE_ELEMENT_ID,
+  PNG_STATE_ELEMENT_ID,
+  base64ToBytes,
+  buildPolyglotCartridge,
+  type HtmlParser,
+} from './polyglot';
+import type { CartridgeGame, InputSnapshot } from './types';
+
+export const FIXED_DT = 1 / 60;
+const MAX_FRAME_DT = 0.1;
+
+export const PNG_CANVAS_ELEMENT_ID = 'png-canvas';
+export const PNG_SNAP_BUTTON_ID = 'png-snap';
+
+export interface BootCartridgeOptions {
+  /** Автоматически запускать цикл requestAnimationFrame (по умолчанию true). */
+  autoStart?: boolean;
+  /** Переопределить захват RGB-пикселей с канваса (для headless/unit-тестов). */
+  captureRgb?: (canvas: HTMLCanvasElement) => Uint8Array;
+  /** Переопределить скачивание файла при Snap (по умолчанию Blob + URL.createObjectURL). */
+  onSnapDownload?: (bytes: Uint8Array, filename: string) => void;
+  /** Кастомный HTML-парсер для санитайзера при Snap (по умолчанию DOMParser). */
+  parseHtml?: HtmlParser;
+}
+
+export interface CartridgeRuntimeHandle {
+  readonly canvas: HTMLCanvasElement;
+  readonly snapButton: HTMLButtonElement;
+  readonly input: InputSnapshot;
+  /** Делает один фиксированный шаг симуляции вручную (удобно для тестов). */
+  stepOnce(): void;
+  /** Запускает Quine-пересохранение текущего кадра и состояния в новый .png-картридж. */
+  snap(): Promise<Uint8Array>;
+  /** Останавливает цикл и снимает обработчики событий. */
+  destroy(): void;
+}
+
+/**
+ * Снимает свежие пиксели с WebGL2 / WebGL / 2D-канваса и конвертирует RGBA → RGB (без альфы).
+ * Вызывать синхронно сразу после `game.render(alpha)`!
+ */
+export function captureCanvasRgb(canvas: HTMLCanvasElement): Uint8Array {
+  const width = canvas.width;
+  const height = canvas.height;
+
+  const gl =
+    (canvas.getContext('webgl2') as WebGL2RenderingContext | null) ??
+    (canvas.getContext('webgl') as WebGLRenderingContext | null);
+  if (gl) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const rgba = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+    return rgbaToRgb(rgba, width, height, true);
+  }
+
+  const ctx2d = canvas.getContext('2d');
+  if (ctx2d) {
+    const img = ctx2d.getImageData(0, 0, width, height);
+    const rgba = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+    return rgbaToRgb(rgba, width, height, false);
+  }
+
+  throw new Error('Unable to capture canvas pixels: no WebGL2/WebGL/2D context available');
+}
+
+function triggerBrowserDownload(bytes: Uint8Array, filename: string): void {
+  const payload =
+    bytes.buffer instanceof ArrayBuffer
+      ? (bytes as Uint8Array<ArrayBuffer>)
+      : new Uint8Array(bytes);
+  const blob = new Blob([payload], { type: 'image/png' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function createAudioContext(): AudioContext | null {
+  try {
+    const win = window as Window & { webkitAudioContext?: typeof AudioContext };
+    const Ctor = window.AudioContext ?? win.webkitAudioContext;
+    return Ctor ? new Ctor() : null;
+  } catch {
+    return null;
+  }
+}
+
+function clamp01(v: number): number {
+  return v <= 0 ? 0 : v >= 1 ? 1 : v;
+}
+
+/**
+ * Точка входа картриджа: очищает DOM от бинарного текста PNG, инициализирует канвас и игру,
+ * восстанавливает состояние из `#png-state`, запускает цикл fixed-timestep (1/60) и подключает `Snap`/`F9`.
+ */
+export async function bootCartridge(
+  game: CartridgeGame,
+  options?: BootCartridgeOptions,
+): Promise<CartridgeRuntimeHandle> {
+  // 1. Читаем #png-state и #png-engine до очистки document.body
+  const stateEl = document.getElementById(PNG_STATE_ELEMENT_ID);
+  const engineEl = document.getElementById(PNG_ENGINE_ELEMENT_ID);
+  const initialStateBase64 = stateEl?.textContent?.trim() ?? '';
+  const cachedEngineJs = engineEl?.textContent ?? '';
+
+  // Переносим #png-engine в <head>, чтобы при очистке <body> исходник оставался в DOM для Quine
+  if (engineEl && document.head) {
+    document.head.appendChild(engineEl);
+  }
+
+  // 2. Очищаем document.body от мусорных текстовых и случайных узлов PNG
+  document.title = game.meta.title;
+  document.documentElement.style.cssText = 'margin:0;height:100%;overflow:hidden;background:#000';
+  document.body.replaceChildren();
+  document.body.style.cssText =
+    'margin:0;width:100%;height:100%;overflow:hidden;background:#000;display:flex;align-items:center;justify-content:center;position:relative;user-select:none';
+
+  // 3. Создаём полноэкранный канвас с сохранением пропорций meta.resolution
+  const [width, height] = game.meta.resolution;
+  const canvas = document.createElement('canvas');
+  canvas.id = PNG_CANVAS_ELEMENT_ID;
+  canvas.width = width;
+  canvas.height = height;
+  canvas.style.cssText = `display:block;max-width:100vw;max-height:100vh;width:min(100vw,calc(100vh*${width}/${height}));height:auto;aspect-ratio:${width}/${height};image-rendering:auto;touch-action:none`;
+  document.body.appendChild(canvas);
+
+  // 4. Кнопка Snap (F9) поверх канваса
+  const snapButton = document.createElement('button');
+  snapButton.id = PNG_SNAP_BUTTON_ID;
+  snapButton.type = 'button';
+  snapButton.setAttribute('data-png-snap', '');
+  snapButton.textContent = 'Snap (F9)';
+  snapButton.title = `${game.meta.controlsHint} • F9: Save PNG cartridge`;
+  snapButton.style.cssText =
+    'position:fixed;top:10px;right:10px;z-index:10;padding:6px 12px;border:1px solid rgba(255,255,255,0.28);border-radius:6px;background:rgba(12,14,18,0.72);color:#f4f6f8;font:600 12px/1.2 system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(4px)';
+  document.body.appendChild(snapButton);
+
+  // 5. Инициализация аудио, игры и восстановление состояния
+  const audio = createAudioContext();
+  const unlockAudio = (): void => {
+    if (audio && audio.state === 'suspended') {
+      void audio.resume().catch(() => {});
+    }
+  };
+
+  game.init(canvas, audio);
+
+  if (initialStateBase64.length > 0) {
+    const pnGm = await decodePnGmPayload(base64ToBytes(initialStateBase64));
+    game.deserializeState(pnGm.state);
+  } else {
+    game.loadDefaultState();
+  }
+
+  // Первый рендер — мгновенный стоп-кадр до первого тика rAF
+  let lastAlpha = 0;
+  game.render(lastAlpha);
+  document.documentElement.dataset.pngReady = '1';
+
+  // 6. Сбор InputSnapshot
+  const input: InputSnapshot = {
+    keysDown: new Set<string>(),
+    pointerX: 0.5,
+    pointerY: 0.5,
+    pointerButtons: 0,
+    wheelDelta: 0,
+  };
+
+  const updatePointer = (e: PointerEvent): void => {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      input.pointerX = clamp01((e.clientX - rect.left) / rect.width);
+      input.pointerY = clamp01((e.clientY - rect.top) / rect.height);
+    }
+    input.pointerButtons = e.buttons;
+  };
+
+  let snapping = false;
+  let rafId = 0;
+  let lastTime = performance.now();
+  let accumulator = 0;
+  let destroyed = false;
+
+  const snap = async (): Promise<Uint8Array> => {
+    if (snapping) {
+      throw new Error('Snap already in progress');
+    }
+    snapping = true;
+    snapButton.disabled = true;
+    snapButton.textContent = 'Saving…';
+    try {
+      // Синхронный рендер прямо перед readPixels гарантирует непустой WebGL-буфер
+      game.render(lastAlpha);
+      const capture = options?.captureRgb ?? captureCanvasRgb;
+      const rgb = capture(canvas);
+      const state = game.serializeState();
+      const engineJs =
+        document.getElementById(PNG_ENGINE_ELEMENT_ID)?.textContent ?? cachedEngineJs;
+
+      const built = await buildPolyglotCartridge({
+        width,
+        height,
+        rgb,
+        gameId: game.meta.id,
+        state,
+        engineJs,
+        parseHtml: options?.parseHtml,
+      });
+
+      const filename = `${game.meta.id}-snap.png`;
+      const download = options?.onSnapDownload ?? triggerBrowserDownload;
+      download(built.bytes, filename);
+      return built.bytes;
+    } finally {
+      snapping = false;
+      lastTime = performance.now();
+      snapButton.disabled = false;
+      snapButton.textContent = 'Snap (F9)';
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    unlockAudio();
+    if (e.code === 'F9') {
+      e.preventDefault();
+      if (!snapping) void snap();
+      return;
+    }
+    input.keysDown.add(e.code);
+  };
+
+  const onKeyUp = (e: KeyboardEvent): void => {
+    input.keysDown.delete(e.code);
+  };
+
+  const onBlur = (): void => {
+    input.keysDown.clear();
+    input.pointerButtons = 0;
+  };
+
+  const onPointerDown = (e: PointerEvent): void => {
+    unlockAudio();
+    updatePointer(e);
+  };
+
+  const onPointerMove = (e: PointerEvent): void => {
+    updatePointer(e);
+  };
+
+  const onPointerUp = (e: PointerEvent): void => {
+    updatePointer(e);
+  };
+
+  const onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    input.wheelDelta += e.deltaY;
+  };
+
+  const onSnapClick = (e: MouseEvent): void => {
+    e.stopPropagation();
+    unlockAudio();
+    if (!snapping) void snap();
+  };
+
+  const onSnapPointerDown = (e: PointerEvent): void => {
+    e.stopPropagation();
+  };
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onBlur);
+  canvas.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+  snapButton.addEventListener('pointerdown', onSnapPointerDown);
+  snapButton.addEventListener('click', onSnapClick);
+
+  // 7. Цикл fixed-timestep (dt = 1/60)
+  const stepOnce = (): void => {
+    game.step(FIXED_DT, input);
+    input.wheelDelta = 0;
+    lastAlpha = 0;
+    game.render(0);
+  };
+
+  const tick = (now: number): void => {
+    if (destroyed) return;
+    if (!snapping) {
+      const frameDt = Math.min(Math.max(0, (now - lastTime) / 1000), MAX_FRAME_DT);
+      lastTime = now;
+      accumulator += frameDt;
+      while (accumulator >= FIXED_DT) {
+        game.step(FIXED_DT, input);
+        input.wheelDelta = 0;
+        accumulator -= FIXED_DT;
+      }
+      lastAlpha = accumulator / FIXED_DT;
+      game.render(lastAlpha);
+    }
+    rafId = requestAnimationFrame(tick);
+  };
+
+  if (options?.autoStart ?? true) {
+    lastTime = performance.now();
+    rafId = requestAnimationFrame(tick);
+  }
+
+  const destroy = (): void => {
+    if (destroyed) return;
+    destroyed = true;
+    if (rafId) cancelAnimationFrame(rafId);
+    window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('keyup', onKeyUp);
+    window.removeEventListener('blur', onBlur);
+    canvas.removeEventListener('pointerdown', onPointerDown);
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', onPointerUp);
+    canvas.removeEventListener('wheel', onWheel);
+    snapButton.removeEventListener('pointerdown', onSnapPointerDown);
+    snapButton.removeEventListener('click', onSnapClick);
+    if (audio) void audio.close().catch(() => {});
+  };
+
+  return {
+    canvas,
+    snapButton,
+    input,
+    stepOnce,
+    snap,
+    destroy,
+  };
+}

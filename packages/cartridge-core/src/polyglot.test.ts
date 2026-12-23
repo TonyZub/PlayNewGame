@@ -1,0 +1,451 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  BitReader,
+  BitWriter,
+  FIXED_DT,
+  HTML_RESET_GUARD,
+  PNG_CANVAS_ELEMENT_ID,
+  PNG_ENGINE_ELEMENT_ID,
+  PNG_SNAP_BUTTON_ID,
+  PNG_STATE_ELEMENT_ID,
+  base64ToBytes,
+  bootCartridge,
+  buildPolyglotCartridge,
+  buildPolyglotTail,
+  bytesToBase64,
+  decodePng,
+  deflate,
+  escapeInlineScript,
+  fnv1a32,
+  mulberry32,
+  parsePolyglot,
+  verifyPolyglotHtml,
+  type CartridgeGame,
+  type InputSnapshot,
+} from '@playnewgame/cartridge-core';
+
+const ascii = (s: string): Uint8Array => Uint8Array.from(s, (ch) => ch.charCodeAt(0));
+
+/** Собирает валидный несжатый zlib stored block (RFC 1950/1951), сохраняющий сырые байты дословно в IDAT. */
+function makeStoredZlib(raw: Uint8Array): Uint8Array {
+  const len = raw.length;
+  if (len > 0xffff) throw new RangeError('Test helper supports <= 65535 bytes');
+  let s1 = 1;
+  let s2 = 0;
+  for (let i = 0; i < len; i++) {
+    s1 = (s1 + raw[i]) % 65521;
+    s2 = (s2 + s1) % 65521;
+  }
+  const adler = ((s2 << 16) | s1) >>> 0;
+  const out = new Uint8Array(2 + 5 + len + 4);
+  out[0] = 0x78; // CMF: deflate, 32K window
+  out[1] = 0x01; // FLG: no dict, check bits valid (0x7801 % 31 === 0)
+  out[2] = 0x01; // BFINAL=1, BTYPE=00 (uncompressed stored block)
+  out[3] = len & 0xff;
+  out[4] = (len >>> 8) & 0xff;
+  out[5] = ~len & 0xff;
+  out[6] = (~len >>> 8) & 0xff;
+  out.set(raw, 7);
+  out[7 + len] = (adler >>> 24) & 0xff;
+  out[8 + len] = (adler >>> 16) & 0xff;
+  out[9 + len] = (adler >>> 8) & 0xff;
+  out[10 + len] = adler & 0xff;
+  return out;
+}
+
+function makeRgb(width: number, height: number, seed = 101): Uint8Array {
+  const rng = mulberry32(seed);
+  const rgb = new Uint8Array(width * height * 3);
+  for (let i = 0; i < rgb.length; i++) rgb[i] = rng.int(0, 255);
+  return rgb;
+}
+
+/** Создаёт синтетический IDAT, буквально содержащий заданную ASCII-последовательность в валидном zlib-блоке. */
+function makeBreakingIdat(scanlines: Uint8Array, injection: string): Uint8Array {
+  const mutated = scanlines.slice();
+  const payload = ascii(injection);
+  // Кладём ASCII-последовательность поверх байт строки (с сохранением filter byte = 0)
+  mutated[0] = 0;
+  mutated.set(payload.subarray(0, Math.min(payload.length, mutated.length - 1)), 1);
+  return makeStoredZlib(mutated);
+}
+
+describe('Base64, Reset Guard & inline script escaping', () => {
+  it('round-trips Base64 for empty, full-byte-range, and >64KB buffers', () => {
+    expect(bytesToBase64(new Uint8Array(0))).toBe('');
+    expect(base64ToBytes('')).toEqual(new Uint8Array(0));
+
+    const allBytes = Uint8Array.from({ length: 256 }, (_, i) => i);
+    expect(base64ToBytes(bytesToBase64(allBytes))).toEqual(allBytes);
+
+    const large = makeRgb(160, 160, 55); // 76 800 байт (> 64 КБ, проверяем отсутствие stack overflow)
+    const roundTripped = base64ToBytes(bytesToBase64(large));
+    expect(roundTripped.length).toBe(large.length);
+    let diff = 0;
+    for (let i = 0; i < large.length; i++) if (roundTripped[i] !== large[i]) diff++;
+    expect(diff).toBe(0);
+  });
+
+  it('builds exact HTML Reset Guard and tail from docs/SPEC.md §3.4 and escapes closing script tags', () => {
+    const closeScript = ['</', 'script>'].join('');
+    expect(HTML_RESET_GUARD).toBe(`-->"'>${closeScript}</style></textarea></title></xmp>`);
+
+    const rawJs = `const tag="${closeScript}";const up="${closeScript.toUpperCase()}";`;
+    const escaped = escapeInlineScript(rawJs);
+    expect(escaped).not.toMatch(new RegExp('<(/script)', 'i'));
+    expect(escapeInlineScript(escaped)).toBe(escaped); // идемпотентность
+
+    const tail = buildPolyglotTail('AAAA', rawJs);
+    expect(tail.tailText.startsWith(HTML_RESET_GUARD)).toBe(true);
+    expect(tail.tailText).toContain(
+      `<script id="${PNG_STATE_ELEMENT_ID}" type="text/plain">AAAA${closeScript}`,
+    );
+    expect(tail.tailText).toContain(
+      `<script id="${PNG_ENGINE_ELEMENT_ID}">${escaped}${closeScript}`,
+    );
+  });
+});
+
+describe('Polyglot assembly, parser & IDAT DOMParser sanitizer', () => {
+  it('builds and parses a valid PNG/HTML polyglot with byte-exact #png-state and #png-engine', async () => {
+    const width = 32;
+    const height = 18;
+    const rgb = makeRgb(width, height, 42);
+    const state = new Uint8Array([1, 2, 3, 4, 5, 250, 251, 252]);
+    const engineJs = 'window.__pngBooted=true;console.log("ok");';
+
+    const built = await buildPolyglotCartridge({
+      width,
+      height,
+      rgb,
+      gameId: 'lamplight-pursuit',
+      state,
+      engineJs,
+    });
+
+    expect(built.attempts).toBe(0);
+    expect(built.bytes.length).toBe(built.pngBytesLength + built.tailBytesLength);
+
+    // 1. Валидный PNG + CRC32 + IHDR ↔ IDAT + pnGm
+    const decoded = await decodePng(built.bytes);
+    expect(decoded.width).toBe(width);
+    expect(decoded.height).toBe(height);
+    expect(decoded.rgb).toEqual(rgb);
+    expect(decoded.pnGm?.gameIdHash).toBe(fnv1a32('lamplight-pursuit'));
+    expect(decoded.pnGm?.state).toEqual(state);
+
+    // 2. HTML5 DOMParser побайтово совпадает по #png-state и #png-engine
+    const htmlCheck = verifyPolyglotHtml(built.bytes, built.stateBase64, built.engineJs);
+    expect(htmlCheck).toEqual({ ok: true });
+
+    // 3. Парсер полиглота извлекает чанки, зеркало и разбивку бюджета
+    const parsed = await parsePolyglot(built.bytes);
+    expect(parsed.hasResetGuard).toBe(true);
+    expect(parsed.htmlValid).toBe(true);
+    expect(parsed.mirrorMatchesPnGm).toBe(true);
+    expect(parsed.mirrorState?.state).toEqual(state);
+    expect(parsed.engineJs).toBe(engineJs);
+    expect(parsed.sections.totalBytes).toBe(built.bytes.length);
+    expect(
+      parsed.sections.signatureBytes +
+        parsed.sections.ihdrBytes +
+        parsed.sections.idatBytes +
+        parsed.sections.pnGmBytes +
+        parsed.sections.iendBytes +
+        parsed.sections.otherChunkBytes +
+        parsed.sections.tailBytes,
+    ).toBe(built.bytes.length);
+  });
+
+  it('sanitizes synthetic IDAT containing <plaintext> within <= 32 attempts by flipping LSB of (0,0) blue', async () => {
+    const width = 24;
+    const height = 8;
+    const rgb = makeRgb(width, height, 7);
+    const originalRgb = rgb.slice();
+    const state = new Uint8Array([9, 8, 7, 6]);
+    const engineJs = 'const answer=42;';
+
+    const built = await buildPolyglotCartridge({
+      width,
+      height,
+      rgb,
+      gameId: 'test',
+      state,
+      engineJs,
+      encodeIdat: async (scanlines, attempt) => {
+        if (attempt === 0) return makeBreakingIdat(scanlines, '<plaintext>swallows everything');
+        return deflate(scanlines);
+      },
+    });
+
+    // Исходный буфер rgb вызывающего кода не мутирован
+    expect(rgb).toEqual(originalRgb);
+    expect(built.attempts).toBe(1);
+
+    // Декодированный PNG отличается ровно на 1 младший бит синего канала пикселя (0, 0)
+    const decoded = await decodePng(built.bytes);
+    const expectedRgb = originalRgb.slice();
+    expectedRgb[2] ^= 1;
+    expect(decoded.rgb).toEqual(expectedRgb);
+
+    // Побайтовое совпадение #png-state и #png-engine после санитайзинга
+    expect(verifyPolyglotHtml(built.bytes, built.stateBase64, built.engineJs)).toEqual({
+      ok: true,
+    });
+  });
+
+  it('neutralizes <!-- via Reset Guard and sanitizes stray <script>, </script> in engine, <noscript>, and <img src>', async () => {
+    const width = 24;
+    const height = 8;
+    const rgb = makeRgb(width, height, 19);
+    const state = new Uint8Array([11, 22, 33]);
+    const closeScript = ['</', 'script>'].join('');
+    const engineJs = `const s="${closeScript}";window.__ok=1;`;
+
+    // 1. Одиночный `<!--` в IDAT закрывается Reset Guard'ом (`-->`) с первой попытки
+    const commentBuilt = await buildPolyglotCartridge({
+      width,
+      height,
+      rgb,
+      gameId: 'test',
+      state,
+      engineJs,
+      encodeIdat: async (scanlines, attempt) => {
+        if (attempt === 0) return makeBreakingIdat(scanlines, '<!-- unclosed png comment');
+        return deflate(scanlines);
+      },
+    });
+    expect(commentBuilt.attempts).toBe(0);
+    expect(
+      verifyPolyglotHtml(commentBuilt.bytes, commentBuilt.stateBase64, commentBuilt.engineJs),
+    ).toEqual({
+      ok: true,
+    });
+
+    // 2. Случайный <script> + </script> в IDAT, <noscript>, <img src=x> ловятся санитайзером и чинятся
+    const breakingInjections = [
+      `<script>syntax error ( ${closeScript}`,
+      '<noscript>',
+      '<img src="broken">',
+      '<svg><desc>',
+    ];
+
+    for (const injection of breakingInjections) {
+      const fixed = await buildPolyglotCartridge({
+        width,
+        height,
+        rgb,
+        gameId: 'test',
+        state,
+        engineJs,
+        encodeIdat: async (scanlines, attempt) => {
+          if (attempt === 0) return makeBreakingIdat(scanlines, injection);
+          return deflate(scanlines);
+        },
+      });
+      expect(fixed.attempts).toBe(1);
+      expect(verifyPolyglotHtml(fixed.bytes, fixed.stateBase64, fixed.engineJs)).toEqual({
+        ok: true,
+      });
+    }
+  });
+
+  it('retries multiple pixels across (x, 0) and fails cleanly when maxAttempts (32) is exceeded', async () => {
+    const width = 16;
+    const height = 4;
+    const rgb = makeRgb(width, height, 303);
+
+    const multiRetry = await buildPolyglotCartridge({
+      width,
+      height,
+      rgb,
+      gameId: 'test',
+      state: new Uint8Array([5]),
+      engineJs: '1+1',
+      encodeIdat: async (scanlines, attempt) => {
+        if (attempt < 3) return makeBreakingIdat(scanlines, '<plaintext>');
+        return deflate(scanlines);
+      },
+    });
+    expect(multiRetry.attempts).toBe(3);
+
+    const decoded = await decodePng(multiRetry.bytes);
+    const expectedRgb = rgb.slice();
+    expectedRgb[0 * 3 + 2] ^= 1;
+    expectedRgb[1 * 3 + 2] ^= 1;
+    expectedRgb[2 * 3 + 2] ^= 1;
+    expect(decoded.rgb).toEqual(expectedRgb);
+
+    await expect(
+      buildPolyglotCartridge({
+        width,
+        height,
+        rgb,
+        gameId: 'test',
+        state: new Uint8Array([5]),
+        engineJs: '1+1',
+        encodeIdat: async (scanlines) => makeBreakingIdat(scanlines, '<plaintext>'),
+      }),
+    ).rejects.toThrow(/IDAT sanitizer failed after 32 attempts/);
+  });
+});
+
+describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
+  let cleanup: (() => void) | null = null;
+
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+    document.head.replaceChildren();
+    document.body.replaceChildren();
+    delete document.documentElement.dataset.pngReady;
+  });
+
+  function createMiniGame(): { game: CartridgeGame; getState: () => { tick: number; x: number } } {
+    let tick = 0;
+    let x = 0;
+    const rng = mulberry32(1234);
+
+    const game: CartridgeGame = {
+      meta: {
+        id: 'test',
+        title: 'Mini Quine Test',
+        version: 1,
+        resolution: [16, 12],
+        controlsHint: 'ArrowRight to move',
+      },
+      init() {
+        // jsdom без WebGL2
+      },
+      loadDefaultState() {
+        tick = 1;
+        x = 5;
+        rng.state = 1234;
+      },
+      step(dt: number, input: InputSnapshot) {
+        expect(dt).toBeCloseTo(FIXED_DT, 8);
+        tick += 1;
+        const move = input.keysDown.has('ArrowRight') ? 2 : 1;
+        x += move + (rng.int(0, 1) > 0 ? 1 : 0);
+      },
+      render() {
+        // no-op
+      },
+      serializeState(): Uint8Array {
+        const w = new BitWriter();
+        w.writeBits(tick, 16);
+        w.writeSigned(x, 16);
+        w.writeBits(rng.state, 32);
+        return w.toUint8Array();
+      },
+      deserializeState(bytes: Uint8Array) {
+        const r = new BitReader(bytes);
+        tick = r.readBits(16);
+        x = r.readSigned(16);
+        rng.state = r.readBits(32);
+      },
+    };
+    return { game, getState: () => ({ tick, x }) };
+  }
+
+  it('clears PNG garbage DOM, restores #png-state, handles input, and produces a valid Quine generation 2 cartridge', async () => {
+    const initialRgb = makeRgb(16, 12, 11);
+    const snapRgb = makeRgb(16, 12, 22);
+    const engineJs = '/*quine-engine-v1*/console.info("boot");';
+
+    // Собираем картридж 1-го поколения с начальным стейтом (tick=10, x=50)
+    const w0 = new BitWriter();
+    w0.writeBits(10, 16);
+    w0.writeSigned(50, 16);
+    w0.writeBits(0xabcdef01, 32);
+    const cart1 = await buildPolyglotCartridge({
+      width: 16,
+      height: 12,
+      rgb: initialRgb,
+      gameId: 'test',
+      state: w0.toUint8Array(),
+      engineJs,
+    });
+
+    // Имитируем открытие cart1.png как .html в браузере (с мусорными байтами PNG в body)
+    const latin1 = new TextDecoder('iso-8859-1').decode(cart1.bytes);
+    const parsedDoc = new DOMParser().parseFromString(latin1, 'text/html');
+    document.head.replaceChildren(...Array.from(parsedDoc.head.childNodes));
+    document.body.replaceChildren(...Array.from(parsedDoc.body.childNodes));
+    expect(document.body.textContent).toContain('PNG');
+
+    const downloads: Array<{ bytes: Uint8Array; filename: string }> = [];
+    const { game, getState } = createMiniGame();
+
+    const handle = await bootCartridge(game, {
+      autoStart: false,
+      captureRgb: () => snapRgb,
+      onSnapDownload: (bytes, filename) => downloads.push({ bytes, filename }),
+    });
+    cleanup = () => handle.destroy();
+
+    // Мусорные байты PNG удалены, канвас и кнопка Snap созданы, флаг готовности выставлен
+    expect(document.body.textContent).not.toContain('PNG');
+    expect(document.getElementById(PNG_CANVAS_ELEMENT_ID)).toBe(handle.canvas);
+    expect(document.getElementById(PNG_SNAP_BUTTON_ID)).toBe(handle.snapButton);
+    expect(document.querySelector('[data-png-snap]')).toBe(handle.snapButton);
+    expect(document.documentElement.dataset.pngReady).toBe('1');
+    expect(document.getElementById(PNG_ENGINE_ELEMENT_ID)?.textContent).toBe(engineJs);
+
+    // Состояние восстановлено из #png-state
+    expect(getState()).toEqual({ tick: 10, x: 50 });
+
+    // Симулируем ввод клавиши и шаг симуляции
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight' }));
+    handle.stepOnce();
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'ArrowRight' }));
+    expect(getState().tick).toBe(11);
+    expect(getState().x).toBeGreaterThanOrEqual(52);
+
+    // Quine Snap → поколение 2 (test-snap.png)
+    const cart2Bytes = await handle.snap();
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0].filename).toBe('test-snap.png');
+    expect(downloads[0].bytes).toBe(cart2Bytes);
+
+    // Проверяем, что картридж 2-го поколения полностью валиден как PNG и как HTML-полиглот
+    const decoded2 = await decodePng(cart2Bytes);
+    expect(decoded2.width).toBe(16);
+    expect(decoded2.height).toBe(12);
+    expect(decoded2.rgb).toEqual(snapRgb);
+    expect(decoded2.pnGm?.state).toEqual(game.serializeState());
+
+    const parsed2 = await parsePolyglot(cart2Bytes);
+    expect(parsed2.hasResetGuard).toBe(true);
+    expect(parsed2.htmlValid).toBe(true);
+    expect(parsed2.mirrorMatchesPnGm).toBe(true);
+    expect(parsed2.engineJs).toBe(engineJs);
+  });
+
+  it('falls back to loadDefaultState() when #png-state is absent and triggers Snap via F9 and button click', async () => {
+    const downloads: Array<{ bytes: Uint8Array; filename: string }> = [];
+    const { game, getState } = createMiniGame();
+    const handle = await bootCartridge(game, {
+      autoStart: false,
+      captureRgb: () => makeRgb(16, 12, 3),
+      onSnapDownload: (bytes, filename) => downloads.push({ bytes, filename }),
+    });
+    cleanup = () => handle.destroy();
+
+    expect(getState()).toEqual({ tick: 1, x: 5 });
+    expect(document.documentElement.dataset.pngReady).toBe('1');
+
+    // Триггер Snap по F9
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'F9', cancelable: true }));
+    await new Promise((r) => setTimeout(r, 80));
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0].filename).toBe('test-snap.png');
+
+    // Триггер Snap по клику на кнопку #png-snap
+    handle.snapButton.click();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(downloads).toHaveLength(2);
+    expect(downloads[1].filename).toBe('test-snap.png');
+  });
+});

@@ -20,6 +20,14 @@
     "./png-codec": {
       "types": "./src/png-codec.ts",
       "default": "./src/png-codec.ts"
+    },
+    "./polyglot": {
+      "types": "./src/polyglot.ts",
+      "default": "./src/polyglot.ts"
+    },
+    "./runtime": {
+      "types": "./src/runtime.ts",
+      "default": "./src/runtime.ts"
     }
   },
   "scripts": {

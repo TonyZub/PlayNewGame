@@ -1,3 +1,40 @@
 export { BitReader, BitWriter, mulberry32 } from './bitstream';
 export type { Prng } from './bitstream';
+export {
+  PNGM_CHUNK_TYPE,
+  PNGM_FLAG_DEFLATE_RAW,
+  PNGM_MAGIC,
+  PNG_COLOR_TYPE_RGB,
+  PNG_SIGNATURE,
+  assemblePng,
+  buildIhdrData,
+  buildPngChunk,
+  crc32,
+  decodePnGmPayload,
+  decodePng,
+  deflate,
+  deflateRaw,
+  encodePnGmPayload,
+  encodePng,
+  filterScanlines,
+  fnv1a32,
+  hasPngSignature,
+  inflate,
+  inflateRaw,
+  parseIhdr,
+  parsePngChunks,
+  rgbaToRgb,
+  unfilterScanlines,
+} from './png-codec';
+export type {
+  DecodedPng,
+  EncodePngOptions,
+  IhdrData,
+  ParsedPng,
+  PnGmData,
+  PnGmEncodeOptions,
+  PngChunk,
+  PngChunkInput,
+  PngFilterMode,
+} from './png-codec';
 export type { CartridgeGame, CartridgeMeta, InputSnapshot } from './types';

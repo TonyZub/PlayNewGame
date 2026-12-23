@@ -16,6 +16,10 @@
     "./bitstream": {
       "types": "./src/bitstream.ts",
       "default": "./src/bitstream.ts"
+    },
+    "./png-codec": {
+      "types": "./src/png-codec.ts",
+      "default": "./src/png-codec.ts"
     }
   },
   "scripts": {

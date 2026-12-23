@@ -145,6 +145,12 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       await expect(frame.locator('html')).toHaveAttribute('data-png-ready', '1', {
         timeout: 10_000,
       });
+      await expect(frame.locator('html')).toHaveAttribute('data-png-paused', '1');
+      await expect(frame.locator('#png-menu[role="dialog"]')).toBeVisible();
+      await frame.locator('#png-play[data-png-play]').click();
+      await expect(frame.locator('#png-menu')).toBeHidden();
+      await expect(frame.locator('html')).toHaveAttribute('data-png-paused', '0');
+
       const canvas = frame.locator('#png-canvas');
       await expect(canvas).toBeVisible();
       expect(
@@ -171,6 +177,11 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       await expect(frame.locator('html')).toHaveAttribute('data-png-ready', '1', {
         timeout: 10_000,
       });
+      await expect(frame.locator('html')).toHaveAttribute('data-png-paused', '1');
+      await expect(frame.locator('#png-menu[role="dialog"]')).toBeVisible();
+      await frame.locator('#png-play[data-png-play]').click();
+      await expect(frame.locator('#png-menu')).toBeHidden();
+      await expect(frame.locator('html')).toHaveAttribute('data-png-paused', '0');
       await expect(page.locator('[data-xray-status="ok"]')).toContainText('solar-cantilever.png');
 
       const solarChunks = await page

@@ -104,11 +104,22 @@ function assertCleanSession(session: PolyglotSession, label: string): void {
   expect(session.externalRequests, `${label}: запрещённые сетевые запросы`).toEqual([]);
 }
 
+async function waitFrames(page: Page, count: number): Promise<void> {
+  await page.evaluate(async (n) => {
+    for (let i = 0; i < n; i += 1) {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+    }
+  }, count);
+}
+
 async function openPolyglotOffline(
   browser: Browser,
   pngPath: string,
   tmpDir: string,
   htmlFileName: string,
+  options: { expectQuicksave: boolean; startMenuShotPath?: string },
 ): Promise<PolyglotSession> {
   const htmlPath = path.join(tmpDir, htmlFileName);
   fs.copyFileSync(pngPath, htmlPath);
@@ -146,6 +157,7 @@ async function openPolyglotOffline(
 
   await page.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
   await page.waitForSelector('html[data-png-ready="1"]', { timeout: 10_000 });
+  await expect(page.locator('html')).toHaveAttribute('data-png-paused', '1');
 
   const canvas = page.locator('#png-canvas');
   await expect(canvas).toBeVisible();
@@ -154,18 +166,38 @@ async function openPolyglotOffline(
   expect(box?.width ?? 0).toBeGreaterThan(0);
   expect(box?.height ?? 0).toBeGreaterThan(0);
 
-  const canvasMetrics = await page.evaluate(async () => {
+  // Проверяем стартовое меню-туториал #png-menu на паузе
+  const menu = page.locator('#png-menu[role="dialog"]');
+  const playBtn = page.locator('#png-play[data-png-play]');
+  await expect(menu).toBeVisible();
+  await expect(playBtn).toBeVisible();
+
+  const savedBadge = page.locator('[data-png-saved]');
+  if (options.expectQuicksave) {
+    await expect(savedBadge).toBeVisible();
+    await expect(playBtn).toHaveText('Resume');
+  } else {
+    await expect(savedBadge).toHaveCount(0);
+    await expect(playBtn).toHaveText('Play');
+  }
+
+  if (options.startMenuShotPath) {
+    fs.mkdirSync(path.dirname(options.startMenuShotPath), { recursive: true });
+    await page.screenshot({ path: options.startMenuShotPath });
+  }
+
+  // Закрываем стартовое меню кликом по #png-play и проверяем запуск симуляции
+  await playBtn.click();
+  await expect(menu).toBeHidden();
+  await expect(page.locator('html')).toHaveAttribute('data-png-paused', '0');
+
+  await waitFrames(page, 8);
+
+  const canvasMetrics = await page.evaluate(() => {
     const el = document.getElementById('png-canvas');
     const stateEl = document.getElementById('png-state');
     const engineEl = document.getElementById('png-engine');
     const snapEl = document.querySelector('#png-snap[data-png-snap]');
-
-    // Пропускаем несколько кадров анимации, чтобы убедиться, что цикл рендера живой.
-    for (let i = 0; i < 6; i += 1) {
-      await new Promise<void>((resolve) => {
-        requestAnimationFrame(() => resolve());
-      });
-    }
 
     return {
       isCanvas: el instanceof HTMLCanvasElement,
@@ -213,18 +245,33 @@ for (const cartridgePath of resolveCartridgePaths()) {
       }
     });
 
-    test('offline file:// launch, F9 Snap Quine, validate test2.png, and reload test2.html', async ({
+    test('offline file:// launch with #png-menu, Play, R restart, F9 Snap Quine, validate test2.png, and reload test2.html', async ({
       browser,
     }) => {
       // 1. Валидация исходного картриджа (PNG/CRC32/IHDR↔IDAT/pnGm/хвост/бюджет).
       const sourceBudget = SHOWCASE_BUDGET_BYTES[cartridgeName] ?? MAX_CARTRIDGE_BYTES;
       runValidatorGate(cartridgePath, sourceBudget);
 
-      // 2. Копия .png → .html, офлайн-открытие по file://, проверка живого canvas и 0 ошибок.
-      const gen1 = await openPolyglotOffline(browser, cartridgePath, tmpDir, 'cartridge.html');
+      const startMenuShotTarget =
+        process.env['START_MENU_SHOT_PATH'] &&
+        cartridgeName === (process.env['START_MENU_SHOT_GAME'] ?? 'lamplight-pursuit.png')
+          ? process.env['START_MENU_SHOT_PATH']
+          : undefined;
+
+      // 2. Копия .png → .html, офлайн-открытие по file://, проверка #png-menu → #png-play → живой canvas.
+      const gen1 = await openPolyglotOffline(browser, cartridgePath, tmpDir, 'cartridge.html', {
+        expectQuicksave: false,
+        startMenuShotPath: startMenuShotTarget,
+      });
       const snapPath = path.join(tmpDir, 'test2.png');
 
       try {
+        // Проверка хоткея рестарта R во время активной игры (без возврата в стартовое меню и ошибок)
+        await gen1.page.keyboard.press('KeyR');
+        await expect(gen1.page.locator('#png-menu')).toBeHidden();
+        await expect(gen1.page.locator('html')).toHaveAttribute('data-png-paused', '0');
+        await waitFrames(gen1.page, 4);
+
         // 3. Триггер Quine Snap по F9 и перехват скачивания нового .png.
         const [download] = await Promise.all([
           gen1.page.waitForEvent('download'),
@@ -237,11 +284,13 @@ for (const cartridgePath of resolveCartridgePaths()) {
         await gen1.context.close();
       }
 
-      // 4. Полная валидация скачанного test2.png тем же валидатором.
+      // 4. Полная валидация скачанного test2.png тем же валидатором (чистый 960×540 canvas RGB).
       runValidatorGate(snapPath);
 
-      // 5. Повторное офлайн-открытие test2.png как test2.html по file:// и проверка кнопки #png-snap.
-      const gen2 = await openPolyglotOffline(browser, snapPath, tmpDir, 'test2.html');
+      // 5. Повторное офлайн-открытие test2.png как test2.html (квиксейв: Saved state + Resume) и кнопка #png-snap.
+      const gen2 = await openPolyglotOffline(browser, snapPath, tmpDir, 'test2.html', {
+        expectQuicksave: true,
+      });
       const snap3Path = path.join(tmpDir, 'test3.png');
 
       try {

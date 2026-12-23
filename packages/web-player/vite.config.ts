@@ -46,8 +46,12 @@ function scanCartridgeFiles(): Array<CartridgeCatalogEntry & { absPath: string }
 
   const addDir = (dir: string, source: 'showcase' | 'dist'): void => {
     if (!fs.existsSync(dir)) return;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.png')) continue;
+    const entries = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.png'))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const entry of entries) {
       if (found.has(entry.name)) continue;
       const absPath = path.join(dir, entry.name);
       const stat = fs.statSync(absPath);
@@ -67,7 +71,9 @@ function scanCartridgeFiles(): Array<CartridgeCatalogEntry & { absPath: string }
   };
 
   addDir(showcaseDir, 'showcase');
-  addDir(builtCartridgesDir, 'dist');
+  if (found.size === 0) {
+    addDir(builtCartridgesDir, 'dist');
+  }
 
   return [...found.values()];
 }

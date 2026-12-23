@@ -1,0 +1,71 @@
+name: Deploy Web Player to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build showcase cartridges and web-player
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build and validate showcase cartridges
+        run: |
+          npm run build:cartridge -- lamplight-pursuit
+          npm run build:cartridge -- solar-cantilever
+          npm run validate -- dist/cartridges/lamplight-pursuit.png
+          npm run validate -- dist/cartridges/solar-cantilever.png
+          mkdir -p showcase
+          cp dist/cartridges/lamplight-pursuit.png showcase/lamplight-pursuit.png
+          cp dist/cartridges/solar-cantilever.png showcase/solar-cantilever.png
+
+      - name: Build web-player
+        run: npm run build --workspace=@playnewgame/web-player
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: packages/web-player/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

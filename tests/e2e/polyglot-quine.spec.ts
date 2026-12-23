@@ -6,7 +6,15 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const REPO_ROOT = process.cwd();
-const DEFAULT_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'dist/cartridges/test.png');
+const DEFAULT_TEST_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'dist/cartridges/test.png');
+const SHOWCASE_CARTRIDGE_PATHS = [
+  path.resolve(REPO_ROOT, 'showcase/lamplight-pursuit.png'),
+  path.resolve(REPO_ROOT, 'showcase/solar-cantilever.png'),
+];
+const SHOWCASE_BUDGET_BYTES: Record<string, number> = {
+  'lamplight-pursuit.png': 350 * 1024,
+  'solar-cantilever.png': 400 * 1024,
+};
 const MAX_CARTRIDGE_BYTES = 550 * 1024;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const ALLOWED_PROTOCOLS = new Set(['file:', 'blob:', 'data:', 'about:']);
@@ -21,17 +29,27 @@ interface PolyglotSession {
 
 function resolveCartridgePaths(): string[] {
   const fromEnv = process.env['CARTRIDGE_PATHS'] ?? process.env['CARTRIDGE_PATH'];
-  if (!fromEnv || fromEnv.trim().length === 0) {
-    return [DEFAULT_CARTRIDGE_PATH];
+  if (fromEnv && fromEnv.trim().length > 0) {
+    return fromEnv
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0)
+      .map((entry) => path.resolve(REPO_ROOT, entry));
   }
-  return fromEnv
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0)
-    .map((entry) => path.resolve(REPO_ROOT, entry));
+
+  const resolved: string[] = [];
+  for (const showcasePath of SHOWCASE_CARTRIDGE_PATHS) {
+    if (fs.existsSync(showcasePath)) {
+      resolved.push(showcasePath);
+    }
+  }
+  if (fs.existsSync(DEFAULT_TEST_CARTRIDGE_PATH) || resolved.length === 0) {
+    resolved.push(DEFAULT_TEST_CARTRIDGE_PATH);
+  }
+  return resolved;
 }
 
-function assertPngHeaderAndSize(filePath: string): void {
+function assertPngHeaderAndSize(filePath: string, maxBytes = MAX_CARTRIDGE_BYTES): void {
   expect(
     fs.existsSync(filePath),
     `Картридж не найден: ${filePath}. Сначала соберите его (например: npm run build:cartridge -- test).`,
@@ -41,8 +59,8 @@ function assertPngHeaderAndSize(filePath: string): void {
   expect(stat.size, `Пустой файл картриджа: ${filePath}`).toBeGreaterThan(PNG_SIGNATURE.length);
   expect(
     stat.size,
-    `Размер ${path.basename(filePath)} (${stat.size} Б) превышает бюджет ${MAX_CARTRIDGE_BYTES} Б (550 КБ).`,
-  ).toBeLessThanOrEqual(MAX_CARTRIDGE_BYTES);
+    `Размер ${path.basename(filePath)} (${stat.size} Б) превышает бюджет ${maxBytes} Б (${(maxBytes / 1024).toFixed(0)} КБ).`,
+  ).toBeLessThanOrEqual(maxBytes);
 
   const header = Buffer.alloc(PNG_SIGNATURE.length);
   const fd = fs.openSync(filePath, 'r');
@@ -54,8 +72,8 @@ function assertPngHeaderAndSize(filePath: string): void {
   expect(header.equals(PNG_SIGNATURE), `Неверная PNG-сигнатура в ${filePath}`).toBe(true);
 }
 
-function runValidatorGate(filePath: string): void {
-  assertPngHeaderAndSize(filePath);
+function runValidatorGate(filePath: string, maxBytes = MAX_CARTRIDGE_BYTES): void {
+  assertPngHeaderAndSize(filePath, maxBytes);
 
   const npmExecPath = process.env['npm_execpath'];
   const result = npmExecPath
@@ -198,8 +216,9 @@ for (const cartridgePath of resolveCartridgePaths()) {
     test('offline file:// launch, F9 Snap Quine, validate test2.png, and reload test2.html', async ({
       browser,
     }) => {
-      // 1. Валидация исходного картриджа (PNG/CRC32/IHDR↔IDAT/pnGm/хвост/≤550 КБ).
-      runValidatorGate(cartridgePath);
+      // 1. Валидация исходного картриджа (PNG/CRC32/IHDR↔IDAT/pnGm/хвост/бюджет).
+      const sourceBudget = SHOWCASE_BUDGET_BYTES[cartridgeName] ?? MAX_CARTRIDGE_BYTES;
+      runValidatorGate(cartridgePath, sourceBudget);
 
       // 2. Копия .png → .html, офлайн-открытие по file://, проверка живого canvas и 0 ошибок.
       const gen1 = await openPolyglotOffline(browser, cartridgePath, tmpDir, 'cartridge.html');

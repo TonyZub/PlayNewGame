@@ -7,7 +7,8 @@ import path from 'node:path';
 
 const REPO_ROOT = process.cwd();
 const PLAYER_DIST_DIR = path.resolve(REPO_ROOT, 'packages/web-player/dist');
-const TEST_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'dist/cartridges/test.png');
+const LAMPLIGHT_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/lamplight-pursuit.png');
+const SOLAR_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/solar-cantilever.png');
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -66,17 +67,22 @@ async function startStaticServer(rootDir: string): Promise<{ server: http.Server
   return { server, url: `http://127.0.0.1:${addr.port}` };
 }
 
-test.describe('@playnewgame/web-player E2E', () => {
+test.describe('@playnewgame/web-player showcase E2E', () => {
   let server: http.Server | null = null;
   let baseUrl = '';
 
   test.beforeAll(async () => {
     expect(
-      fs.existsSync(TEST_CARTRIDGE_PATH),
-      `Картридж не найден: ${TEST_CARTRIDGE_PATH}. Сначала соберите его: npm run build:cartridge -- test`,
+      fs.existsSync(LAMPLIGHT_CARTRIDGE_PATH),
+      `Витринный картридж не найден: ${LAMPLIGHT_CARTRIDGE_PATH}`,
+    ).toBe(true);
+    expect(
+      fs.existsSync(SOLAR_CARTRIDGE_PATH),
+      `Витринный картридж не найден: ${SOLAR_CARTRIDGE_PATH}`,
     ).toBe(true);
 
-    if (!fs.existsSync(path.join(PLAYER_DIST_DIR, 'index.html'))) {
+    const manifestPath = path.join(PLAYER_DIST_DIR, 'cartridges', 'manifest.json');
+    if (!fs.existsSync(path.join(PLAYER_DIST_DIR, 'index.html')) || !fs.existsSync(manifestPath)) {
       runNpmScript(['run', 'build', '--workspace=@playnewgame/web-player']);
     }
 
@@ -93,12 +99,12 @@ test.describe('@playnewgame/web-player E2E', () => {
     }
   });
 
-  test('loads test.png into sandbox iframe via living-photo transition and populates X-Ray inspector', async ({
+  test('renders both showcase cartridges in gallery, launches them in sandbox iframe, and populates X-Ray', async ({
     browser,
   }) => {
     const context = await browser.newContext({
       acceptDownloads: true,
-      viewport: { width: 1440, height: 900 },
+      viewport: { width: 1440, height: 960 },
     });
     const page = await context.newPage();
 
@@ -114,61 +120,86 @@ test.describe('@playnewgame/web-player E2E', () => {
     try {
       await page.goto(baseUrl, { waitUntil: 'networkidle' });
 
-      // Галерея подхватила test.png из собранной статики
-      const galleryCard = page.locator('[data-gallery-card="test"]');
-      await expect(galleryCard).toBeVisible();
+      // 1. В галерее присутствуют оба витринных картриджа с загруженными PNG-превью 960×540
+      const lamplightCard = page.locator('[data-gallery-card="lamplight-pursuit"]');
+      const solarCard = page.locator('[data-gallery-card="solar-cantilever"]');
+      await expect(lamplightCard).toBeVisible();
+      await expect(solarCard).toBeVisible();
 
-      // Загружаем dist/cartridges/test.png через выбор файла (как Drop/Open с диска)
-      await page.locator('[data-file-input]').setInputFiles(TEST_CARTRIDGE_PATH);
+      const thumbWidths = await page
+        .locator('.gallery-thumb')
+        .evaluateAll((imgs) => imgs.map((img) => (img as HTMLImageElement).naturalWidth));
+      expect(thumbWidths).toEqual([960, 960]);
 
-      // Ждём завершения «оживающей фотографии» (150 мс стоп-кадр + 250 мс сканер → live)
+      // 2. Запускаем Lamplight Pursuit из галереи → «оживающая фотография» → sandbox iframe + X-Ray
+      await page.locator('[data-gallery-launch="lamplight-pursuit"]').click();
+
       const stage = page.locator('[data-player-stage]');
       await expect(stage).toHaveAttribute('data-stage-state', 'live', { timeout: 10_000 });
 
-      // Проверяем sandbox-атрибуты iframe (без allow-same-origin)
       const iframeEl = page.locator('iframe[data-sandbox-iframe]');
       await expect(iframeEl).toBeVisible();
       await expect(iframeEl).toHaveAttribute('sandbox', 'allow-scripts allow-downloads');
 
-      // Внутри изолированного iframe запущен картридж с живым #png-canvas 960×540
       const frame = page.frameLocator('iframe[data-sandbox-iframe]');
       await expect(frame.locator('html')).toHaveAttribute('data-png-ready', '1', {
         timeout: 10_000,
       });
       const canvas = frame.locator('#png-canvas');
       await expect(canvas).toBeVisible();
-      const canvasDims = await canvas.evaluate((el) => ({
-        w: (el as HTMLCanvasElement).width,
-        h: (el as HTMLCanvasElement).height,
-      }));
-      expect(canvasDims).toEqual({ w: 960, h: 540 });
+      expect(
+        await canvas.evaluate((el) => ({
+          w: (el as HTMLCanvasElement).width,
+          h: (el as HTMLCanvasElement).height,
+        })),
+      ).toEqual({ w: 960, h: 540 });
 
-      // Проверяем панель X-Ray инспектора
       await expect(page.locator('[data-xray-status="ok"]')).toContainText(
         'Полиглот-совместимость проверена',
       );
+      await expect(page.locator('[data-xray-status="ok"]')).toContainText('lamplight-pursuit.png');
       await expect(page.locator('[data-xray-budget-bar]')).toBeVisible();
 
-      const chunkTypes = await page
+      const lamplightChunks = await page
         .locator('[data-chunk-type]')
         .evaluateAll((els) => els.map((el) => el.getAttribute('data-chunk-type')));
-      expect(chunkTypes).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
+      expect(lamplightChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
 
-      // Опциональный снимок для визуальной проверки глазами
+      // 3. Загружаем Solar Cantilever через выбор файла (как Drag & Drop с диска)
+      await page.locator('[data-file-input]').setInputFiles(SOLAR_CARTRIDGE_PATH);
+      await expect(stage).toHaveAttribute('data-stage-state', 'live', { timeout: 10_000 });
+      await expect(frame.locator('html')).toHaveAttribute('data-png-ready', '1', {
+        timeout: 10_000,
+      });
+      await expect(page.locator('[data-xray-status="ok"]')).toContainText('solar-cantilever.png');
+
+      const solarChunks = await page
+        .locator('[data-chunk-type]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-chunk-type')));
+      expect(solarChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
+
+      // Даём 3D-сцене отрисовать несколько кадров перед снимком витрины
+      await frame.locator('#png-canvas').evaluate(async () => {
+        for (let i = 0; i < 4; i += 1) {
+          await new Promise<void>((r) => {
+            requestAnimationFrame(() => r());
+          });
+        }
+      });
+
       const shotPath = process.env['WEB_PLAYER_SHOT_PATH'];
       if (shotPath) {
         fs.mkdirSync(path.dirname(shotPath), { recursive: true });
         await page.screenshot({ path: shotPath, fullPage: true });
       }
 
-      // Проверяем скачивание .png из X-Ray
+      // 4. Проверяем скачивание .png из X-Ray и сворачивание панели
       const [download] = await Promise.all([
         page.waitForEvent('download'),
         page.locator('[data-xray-download]').click(),
       ]);
-      expect(download.suggestedFilename()).toBe('test.png');
+      expect(download.suggestedFilename()).toBe('solar-cantilever.png');
 
-      // Проверяем сворачивание/разворачивание X-Ray
       const xrayPanel = page.locator('[data-xray-panel]');
       await expect(xrayPanel).toHaveAttribute('data-collapsed', 'false');
       await page.locator('[data-xray-toggle]').click();

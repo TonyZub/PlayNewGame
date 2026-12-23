@@ -1,0 +1,358 @@
+import { FIXED_DT, type InputSnapshot } from '@playnewgame/cartridge-core';
+import { describe, expect, it } from 'vitest';
+import { createGame, type LamplightRenderFrame, type LamplightRenderer } from './index';
+import { buildMineLevel } from './level';
+import { buildMineNavGraph, findNavPath, findNearestNavNode } from './nav-adapter';
+import {
+  OUTCOME_CAUGHT,
+  OUTCOME_PLAYING,
+  OUTCOME_WON,
+  STALKER_BLINDED,
+  STALKER_JUMP,
+} from './render-types';
+import { createWorldState } from './state';
+import { createLamplightAudio, createNoopAudio } from './audio-adapter';
+import { stepHero } from './physics';
+import { stepStalkers } from './ai';
+import { deserializeWorld, serializeWorld } from './serialize';
+
+function makeInput(
+  keys: readonly string[] = [],
+  pointerX = 0.5,
+  pointerY = 0.5,
+  pointerButtons = 0,
+): InputSnapshot {
+  return {
+    keysDown: new Set(keys),
+    pointerX,
+    pointerY,
+    pointerButtons,
+    wheelDelta: 0,
+  };
+}
+
+function createCaptureRenderer(): {
+  renderer: LamplightRenderer;
+  lastFrame: () => LamplightRenderFrame | null;
+} {
+  let frame: LamplightRenderFrame | null = null;
+  return {
+    renderer: {
+      init(): void {},
+      render(f: LamplightRenderFrame): void {
+        frame = f;
+      },
+    },
+    lastFrame: () => frame,
+  };
+}
+
+describe('Lamplight Pursuit — showcase, physics, AI, and deterministic serialization', () => {
+  it('initializes showcase default freeze-frame with hero mid-leap and stalker #0 jumping in lantern beam', () => {
+    const cap = createCaptureRenderer();
+    const game = createGame({ renderer: cap.renderer });
+    game.init({} as HTMLCanvasElement, null);
+    game.loadDefaultState();
+    game.render(0);
+
+    const frame = cap.lastFrame();
+    expect(frame).not.toBeNull();
+    if (!frame) return;
+
+    expect(game.meta.id).toBe('lamplight-pursuit');
+    expect(game.meta.resolution).toEqual([960, 540]);
+    expect(frame.hero.onGround).toBe(false);
+    expect(frame.hero.vx).toBeGreaterThan(150);
+    expect(frame.hero.oil).toBeGreaterThan(0.5);
+    expect(frame.stalkers.length).toBe(4);
+    expect(frame.stalkers[0].mode).toBe(STALKER_JUMP);
+    expect(frame.stalkers[0].tailPoints.length).toBe(12);
+    expect(frame.stalkers[0].limbPoints.length).toBe(8);
+
+    // Герой и преследователь #0 в пределах видимого окна 960x540
+    const heroScreenX = frame.hero.x - frame.cameraX;
+    const heroScreenY = frame.hero.y - frame.cameraY;
+    expect(heroScreenX).toBeGreaterThan(80);
+    expect(heroScreenX).toBeLessThan(880);
+    expect(heroScreenY).toBeGreaterThan(60);
+    expect(heroScreenY).toBeLessThan(480);
+
+    const s0ScreenX = frame.stalkers[0].x - frame.cameraX;
+    const s0ScreenY = frame.stalkers[0].y - frame.cameraY;
+    expect(s0ScreenX).toBeGreaterThan(40);
+    expect(s0ScreenX).toBeLessThan(920);
+    expect(s0ScreenY).toBeGreaterThan(40);
+    expect(s0ScreenY).toBeLessThan(500);
+  });
+
+  it('builds a connected nav2d platform graph and finds jump/fall paths across mine tiers', () => {
+    const level = buildMineLevel(0x4c414d50);
+    const graph = buildMineNavGraph(level);
+
+    expect(graph.nodes.length).toBeGreaterThan(30);
+    expect(graph.edges.length).toBeGreaterThan(60);
+
+    const hasJumpEdge = graph.edges.some((e) => e.kind === 'jump');
+    const hasFallEdge = graph.edges.some((e) => e.kind === 'fall');
+    expect(hasJumpEdge).toBe(true);
+    expect(hasFallEdge).toBe(true);
+
+    // Путь от нижне-левого яруса до правого яруса через провал
+    const start = findNearestNavNode(graph, 410, 1274);
+    const goal = findNearestNavNode(graph, 960, 1088);
+    const path = findNavPath(graph, start, goal);
+    expect(path.length).toBeGreaterThan(2);
+    expect(path[0]).toBe(start);
+    expect(path[path.length - 1]).toBe(goal);
+  });
+
+  it('supports coyote-time, jump-buffer, wall-jump, oil pickup, barricade burning, and beacon victory', () => {
+    const audio = createNoopAudio();
+    const state = createWorldState();
+
+    // 1. Ставим героя на правый край левой платформы (x = 260..600, y = 1124) и сходим с края -> coyote-time
+    state.hero.x = 595;
+    state.hero.y = 1124 - 21;
+    state.hero.vx = 220;
+    state.hero.vy = 0;
+    state.hero.onGround = true;
+
+    // Бежим 3 тика вправо — герой сошёл с платформы в воздух, но coyoteTimer ещё активен
+    for (let i = 0; i < 4; i++) {
+      stepHero(state, FIXED_DT, makeInput(['KeyD']), audio);
+    }
+    expect(state.hero.onGround).toBe(false);
+    expect(state.hero.coyoteTimer).toBeGreaterThan(0);
+
+    // Нажимаем прыжок в воздухе в окно coyote-time -> должен подпрыгнуть вверх!
+    stepHero(state, FIXED_DT, makeInput(['KeyD', 'Space']), audio);
+    expect(state.hero.vy).toBeLessThan(-400);
+
+    // 2. Wall-jump от левой вертикальной колонны (x = 220..248, y = 955..1124)
+    state.hero.x = 248 + 11;
+    state.hero.y = 1030;
+    state.hero.vx = -60;
+    state.hero.vy = 180;
+    state.hero.onGround = false;
+    state.hero.coyoteTimer = 0;
+    state.hero.jumpHeldPrev = false;
+
+    stepHero(state, FIXED_DT, makeInput(['KeyA']), audio);
+    expect(state.hero.wallSlide).toBe(-1);
+
+    stepHero(state, FIXED_DT, makeInput(['Space']), audio);
+    expect(state.hero.vx).toBeGreaterThan(250);
+    expect(state.hero.vy).toBeLessThan(-400);
+
+    // 3. Сбор колбы масла (#0 на x=920, y=1076)
+    state.hero.oil = 0.4;
+    state.hero.x = 920;
+    state.hero.y = 1076;
+    state.hero.vx = 0;
+    state.hero.vy = 0;
+    stepHero(state, FIXED_DT, makeInput([]), audio);
+    expect((state.flaskMask & 1) !== 0).toBe(true);
+    expect(state.hero.oil).toBeGreaterThan(0.75);
+
+    // 4. Сжигание баррикады #0 (x=1148, y=1020..1104) направленным лучом фонаря
+    state.hero.x = 1050;
+    state.hero.y = 1062;
+    state.hero.facing = 1;
+    state.hero.lanternAngle = 0; // прямо вправо на баррикаду #0
+    state.hero.pointerAimActive = false;
+    state.hero.oil = 0.9;
+    const intactBefore = state.barricadeIntact[0];
+    for (let i = 0; i < 60; i++) {
+      stepHero(state, FIXED_DT, makeInput(['ShiftLeft']), audio);
+    }
+    expect(state.barricadeIntact[0]).toBeLessThan(intactBefore);
+    expect(state.barricadeIntact[0]).toBeLessThanOrEqual(0.05);
+
+    // 5. Зажигание сигнального маяка (победа)
+    state.outcome = OUTCOME_PLAYING;
+    state.hero.x = state.level.beacon.x;
+    state.hero.y = state.level.beacon.y;
+    state.hero.oil = 0.8;
+    for (let i = 0; i < 60; i++) {
+      stepHero(state, FIXED_DT, makeInput([]), audio);
+    }
+    expect(state.outcome).toBe(OUTCOME_WON);
+    expect(state.beaconLit).toBe(1);
+  });
+
+  it('blinds stalkers under direct lantern light but not through stone walls', () => {
+    const audio = createNoopAudio();
+    const state = createWorldState();
+    const graph = buildMineNavGraph(state.level);
+
+    // Ставим героя и преследователя #0 на одной открытой платформе (ярус 3 справа, y = 1104)
+    state.hero.x = 880;
+    state.hero.y = 1104 - 21;
+    state.hero.facing = 1;
+    state.hero.lanternAngle = 0;
+    state.hero.oil = 0.9;
+    state.hero.lanternFocused = true;
+
+    const s0 = state.stalkers[0];
+    s0.x = 1020;
+    s0.y = 1104 - 16;
+    s0.mode = 0;
+    s0.blindness = 0;
+    s0.currentNode = findNearestNavNode(graph, s0.x, s0.y);
+
+    // Преследователь #1 спрятан за каменной стеной x=220..248 на другой стороне
+    const s1 = state.stalkers[1];
+    s1.x = 140;
+    s1.y = 1120 - 16;
+    s1.mode = 0;
+    s1.blindness = 0;
+    s1.currentNode = findNearestNavNode(graph, s1.x, s1.y);
+
+    for (let i = 0; i < 30; i++) {
+      stepStalkers(state, graph, FIXED_DT, audio);
+      state.tick++;
+    }
+
+    expect(s0.blindness).toBeGreaterThan(0.35);
+    expect(s0.mode).toBe(STALKER_BLINDED);
+    expect(s1.blindness).toBe(0);
+  });
+
+  it('supports jump-buffer on landing, variable jump height cut, caught outcome, and safe null audio', () => {
+    const audio = createLamplightAudio(null);
+    expect(() => {
+      audio.unlock();
+      audio.playStep();
+      audio.playJump(true);
+      audio.playLand(300);
+      audio.playPickup();
+      audio.playBlindHiss();
+      audio.playBarricadeBreak();
+      audio.playBeaconLit();
+      audio.playCaught();
+      audio.updateAmbient(0.5, 0.4);
+      audio.dispose();
+    }).not.toThrow();
+
+    const state = createWorldState();
+    const graph = buildMineNavGraph(state.level);
+
+    // Jump-buffer: нажимаем прыжок за 3 тика до приземления на правый уступ (y = 1104)
+    state.hero.x = 900;
+    state.hero.y = 1104 - 21 - 14;
+    state.hero.vx = 0;
+    state.hero.vy = 260;
+    state.hero.onGround = false;
+    state.hero.coyoteTimer = 0;
+    state.hero.jumpHeldPrev = false;
+
+    // 1-й тик: нажали Space в воздухе -> взведён jumpBufferTimer
+    stepHero(state, FIXED_DT, makeInput(['Space']), audio);
+    expect(state.hero.jumpBufferTimer).toBeGreaterThan(0);
+
+    // Следующие тики: герой касается земли и мгновенно отскакивает вверх
+    let bouncedUp = false;
+    for (let i = 0; i < 6; i++) {
+      stepHero(state, FIXED_DT, makeInput(['Space']), audio);
+      if (state.hero.vy < -400) {
+        bouncedUp = true;
+        break;
+      }
+    }
+    expect(bouncedUp).toBe(true);
+
+    // Variable jump height cut: раннее отпускание Space подрезает вертикальную скорость
+    const vyBeforeCut = state.hero.vy;
+    stepHero(state, FIXED_DT, makeInput([]), audio);
+    expect(state.hero.vy).toBeGreaterThan(vyBeforeCut * 0.75);
+
+    // Контакт с неослеплённым преследователем -> OUTCOME_CAUGHT
+    state.outcome = OUTCOME_PLAYING;
+    state.hero.oil = 0;
+    state.stalkers[0].x = state.hero.x + 4;
+    state.stalkers[0].y = state.hero.y;
+    state.stalkers[0].blindness = 0;
+    state.stalkers[0].mode = 0;
+    stepStalkers(state, graph, FIXED_DT, audio);
+    expect(state.outcome).toBe(OUTCOME_CAUGHT);
+  });
+
+  it('exports valid debug overlay geometry for nav2d graph and active stalker routes', () => {
+    const game = createGame();
+    game.loadDefaultState();
+    const geom = game.getDebugOverlayGeometry?.();
+    expect(geom).toBeInstanceOf(Float32Array);
+    if (!geom) return;
+    expect(geom.length).toBeGreaterThan(20);
+    expect(geom.length % 4).toBe(0);
+    for (let i = 0; i < geom.length; i++) {
+      expect(Number.isFinite(geom[i])).toBe(true);
+    }
+  });
+
+  it('satisfies byte-for-byte round-trip serialization within 4 KB budget', () => {
+    const game = createGame();
+    game.loadDefaultState();
+
+    const snap1 = game.serializeState();
+    expect(snap1.byteLength).toBeGreaterThan(100);
+    expect(snap1.byteLength).toBeLessThanOrEqual(4096);
+
+    const game2 = createGame();
+    game2.deserializeState(snap1);
+    const snap2 = game2.serializeState();
+
+    expect(snap2).toEqual(snap1);
+  });
+
+  it('produces byte-for-byte identical simulation over 300 ticks after mid-jump quicksave restore', () => {
+    const gameA = createGame();
+    gameA.loadDefaultState();
+
+    // Прогоняем 45 тиков активной погони и прыжков до момента квиксейва
+    const scriptForTick = (t: number): InputSnapshot => {
+      const keys: string[] = [];
+      if (t % 90 < 48) keys.push('KeyD');
+      else if (t % 90 < 78) keys.push('KeyA');
+      if (t % 37 === 5 || t % 37 === 6 || t % 37 === 7) keys.push('Space');
+      if (t % 50 < 22) keys.push('ShiftLeft');
+
+      const px = 0.25 + 0.5 * ((t % 60) / 60);
+      const py = 0.3 + 0.4 * (((t * 7) % 50) / 50);
+      const buttons = t % 40 < 15 ? 1 : 0;
+      return makeInput(keys, px, py, buttons);
+    };
+
+    for (let t = 0; t < 45; t++) {
+      gameA.step(FIXED_DT, scriptForTick(t));
+    }
+
+    // Делаем квиксейв прямо в середине активной симуляции
+    const snapshot = gameA.serializeState();
+    expect(snapshot.byteLength).toBeLessThanOrEqual(4096);
+
+    // Восстанавливаем во второй экземпляр игры
+    const gameB = createGame();
+    gameB.deserializeState(snapshot);
+    expect(gameB.serializeState()).toEqual(snapshot);
+
+    // Прогоняем 300 тиков на обоих экземплярах с одинаковым вводом
+    for (let t = 45; t < 345; t++) {
+      const inp = scriptForTick(t);
+      gameA.step(FIXED_DT, inp);
+      gameB.step(FIXED_DT, inp);
+    }
+
+    const finalA = gameA.serializeState();
+    const finalB = gameB.serializeState();
+    expect(finalB).toEqual(finalA);
+
+    // Также проверяем прямой world round-trip при изменённом layoutSeed
+    const customState = createWorldState(0x12345678);
+    const bytes = serializeWorld(customState);
+    const restored = createWorldState(0x4c414d50);
+    const changed = deserializeWorld(restored, bytes);
+    expect(changed).toBe(true);
+    expect(serializeWorld(restored)).toEqual(bytes);
+  });
+});

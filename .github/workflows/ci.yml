@@ -54,6 +54,9 @@ jobs:
       - name: Validate test cartridge
         run: npm run validate -- dist/cartridges/test.png
 
+      - name: Build web-player
+        run: npm run build --workspace=@playnewgame/web-player
+
       - name: Run Playwright E2E gates
         run: npm run e2e
 

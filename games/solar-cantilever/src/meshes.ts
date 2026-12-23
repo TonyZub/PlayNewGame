@@ -570,9 +570,19 @@ function buildCantileverMetalMesh(level: LevelConfig): MeshData {
     );
   }
 
-  // Структурная стальная ферма-стяжка снизу между арками (связывает левый пролёт за разрывом моста)
-  b.addBeveledBox(-2.45, -0.46, 0.52, 2.2, 0.14, 0.16, 0.025);
-  b.addBeveledBox(-2.45, -0.46, -0.52, 2.2, 0.14, 0.16, 0.025);
+  // Структурные стальные фермы-стяжки снизу под любыми разрывами между соседними арками (кроме центральной ступицы)
+  for (let i = 0; i < level.arches.length - 1; i++) {
+    const a = level.arches[i];
+    const next = level.arches[i + 1];
+    const gap = next.minX - a.maxX;
+    const midX = (a.maxX + next.minX) * 0.5;
+    if (gap > 0.25 && Math.abs(midX) > 0.45) {
+      const tieLen = gap + 0.85;
+      const tieY = Math.max(a.bottomY, next.bottomY) + 0.1;
+      b.addBeveledBox(midX, tieY, 0.52, tieLen, 0.14, 0.16, 0.025);
+      b.addBeveledBox(midX, tieY, -0.52, tieLen, 0.14, 0.16, 0.025);
+    }
+  }
 
   // Нижние металлические упоры-проушины под гидравлические стопоры
   for (const stopper of level.stoppers) {

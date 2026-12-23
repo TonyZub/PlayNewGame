@@ -39,7 +39,8 @@ function computeSignedVolume(mesh: MeshData): number {
 }
 
 describe('procedural 3D meshes (Solar Cantilever)', () => {
-  it('generates valid indexed meshes with unit normals for all 3 tower levels', () => {
+  it('generates valid indexed meshes with unit normals for all 5 tower levels', () => {
+    expect(LEVELS.length).toBe(5);
     for (const level of LEVELS) {
       const t0 = performance.now();
       const meshes = generateLevelMeshes(level);

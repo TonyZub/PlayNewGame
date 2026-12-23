@@ -167,6 +167,8 @@ export interface InitialBlockSpec {
 export interface LevelConfig {
   id: number;
   name: string;
+  /** Краткое описание механики уровня на английском (показывается в баннере Next Level). */
+  subtitle: string;
   pivotY: number;
   inertiaRoll: number;
   inertiaPitch: number;

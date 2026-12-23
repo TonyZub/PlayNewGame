@@ -1,8 +1,8 @@
 /**
  * Точка входа картриджа №2 — Solar Cantilever (docs/SPEC.md §5).
  * Реализует контракт CartridgeGame (@playnewgame/cartridge-core):
- * процедурные 3D-меши, детерминированная физика консоли/шара/противовесов,
- * орбитальная камера, аудио-синтез и побитовая сериализация состояния.
+ * 5 уровней-головоломок, процедурные 3D-меши, детерминированная физика консоли/шара/противовесов,
+ * орбитальная камера, аудио-синтез, побитовая сериализация и переходы Next Level / Retry.
  */
 
 import type {
@@ -12,7 +12,7 @@ import type {
   InputSnapshot,
 } from '@playnewgame/cartridge-core';
 import { createSolarAudio, type SolarAudio } from './audio';
-import { getLevelConfig, RESOLUTION_HEIGHT, RESOLUTION_WIDTH } from './levels';
+import { getLevelConfig, LEVELS, RESOLUTION_HEIGHT, RESOLUTION_WIDTH } from './levels';
 import { generateLevelMeshes, generateLevelSpecificMeshes } from './meshes';
 import { createInitialState, stepSolarPhysics } from './physics';
 import { createSolarRenderer } from './render';
@@ -26,17 +26,19 @@ export interface CreateSolarGameOptions {
 }
 
 export function createGame(options?: CreateSolarGameOptions): CartridgeGame {
+  const totalLevels = LEVELS.length;
+
   const meta: CartridgeMeta = {
     id: 'solar-cantilever',
     title: 'Solar Cantilever',
     version: SOLAR_STATE_VERSION,
     resolution: [RESOLUTION_WIDTH, RESOLUTION_HEIGHT],
     controlsHint:
-      'Click pans / drag blocks: balance • 1/2 (Q/E): stoppers • Drag sky / WASD: orbit • R: Restart • F9: Save .png',
+      'Click pans / drag blocks: balance • 1/2 (Q/E): stoppers • Drag sky / WASD: orbit • R: Retry level • F9: Save .png',
     tutorial: [
-      'Goal: Balance the concrete cantilever to guide the brass sphere into the glowing cyan prism.',
-      'Controls: Click side pans or drag terracotta counterweights to shift weight; press 1/2 (Q/E) for hydraulic stoppers; drag sky or use WASD/scroll to orbit.',
-      'Save & Restart: Press R anytime to restart the tower, or F9 (Snap) to save this exact moment into a new .png cartridge.',
+      `Goal: Solve all ${totalLevels} architectural balance towers by guiding the brass sphere into the glowing cyan prism.`,
+      'Controls: Click side pans or drag terracotta counterweights to shift roll & pitch; press 1/2 (Q/E) for hydraulic stoppers; drag sky or use WASD/scroll to orbit.',
+      'Levels & Save: Press R to retry the current level, Enter/Space after a clear for the next tower, or F9 (Snap) to save this exact moment as a .png.',
     ].join('\n'),
   };
 
@@ -58,6 +60,12 @@ export function createGame(options?: CreateSolarGameOptions): CartridgeGame {
     }
   };
 
+  const loadLevel = (levelIndex: number): void => {
+    const normalized = ((levelIndex % totalLevels) + totalLevels) % totalLevels;
+    state = createInitialState(normalized);
+    syncMeshesForCurrentLevel();
+  };
+
   return {
     meta,
 
@@ -71,8 +79,7 @@ export function createGame(options?: CreateSolarGameOptions): CartridgeGame {
     },
 
     loadDefaultState(): void {
-      state = createInitialState(0);
-      syncMeshesForCurrentLevel();
+      loadLevel(0);
     },
 
     step(dt: number, input: InputSnapshot): void {
@@ -104,21 +111,44 @@ export function createGame(options?: CreateSolarGameOptions): CartridgeGame {
     },
 
     getStatusOverlay(): CartridgeStatusOverlay | null {
+      const levelNum = state.levelIndex + 1;
       if (state.status === 'lost') {
+        const current = getLevelConfig(state.levelIndex);
         return {
-          title: 'Ball Lost at Sea',
-          subtitle: 'Balance the counterweights to guide the brass sphere to the prism.',
-          actionLabel: 'Restart (R)',
+          title: `Ball Lost at Sea (Level ${levelNum}/${totalLevels})`,
+          subtitle: `${current.name}: ${current.subtitle}`,
+          actionLabel: 'Retry Level (R)',
         };
       }
       if (state.status === 'won') {
+        if (state.levelIndex < totalLevels - 1) {
+          const next = getLevelConfig(state.levelIndex + 1);
+          return {
+            title: `Level ${levelNum}/${totalLevels} Complete!`,
+            subtitle: `Next: ${next.name} — ${next.subtitle}`,
+            actionLabel: 'Next Level (Enter)',
+          };
+        }
         return {
-          title: 'Prism Reached!',
-          subtitle: 'Cantilever balanced.',
-          actionLabel: 'Play Again (R)',
+          title: `All ${totalLevels} Towers Balanced!`,
+          subtitle: 'Every cantilever solved.',
+          actionLabel: 'Play Again (Enter)',
         };
       }
       return null;
+    },
+
+    onStatusAction(): void {
+      if (state.status === 'won') {
+        const nextIndex = state.levelIndex < totalLevels - 1 ? state.levelIndex + 1 : 0;
+        loadLevel(nextIndex);
+        return;
+      }
+      loadLevel(state.levelIndex);
+    },
+
+    onRestart(): void {
+      loadLevel(state.levelIndex);
     },
   };
 }

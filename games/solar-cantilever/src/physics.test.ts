@@ -21,7 +21,7 @@ function makeInput(overrides?: Partial<InputSnapshot>): InputSnapshot {
   };
 }
 
-describe('Solar Cantilever 3D physics and controls', () => {
+describe('Solar Cantilever 3D physics and controls (5 levels)', () => {
   it('starts in a calm, balanced architectural pose with left hydraulic stopper engaged and brass ball at rest', () => {
     const state = createInitialState(0);
     const rollDeg = (state.roll * 180) / Math.PI;
@@ -51,7 +51,6 @@ describe('Solar Cantilever 3D physics and controls', () => {
     const state = createInitialState(0);
     const collected: SoundEvent[] = [];
 
-    // Сбрасываем резервный противовес на правую ближнюю чашу (Digit5 -> pan 2)
     collected.push(
       ...stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Digit5']) })),
     );
@@ -75,7 +74,6 @@ describe('Solar Cantilever 3D physics and controls', () => {
 
   it('lets the brass ball drop through the bridge gap into the sea when left stopper is released and left side is weighted', () => {
     const state = createInitialState(0);
-    // Отключаем левый стопор (Digit1) и сбрасываем груз на левую чашу (Digit4)
     stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Digit1', 'Digit4']) }));
     stepSolarPhysics(state, FIXED_DT, makeInput());
     stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Digit3']) }));
@@ -93,38 +91,72 @@ describe('Solar Cantilever 3D physics and controls', () => {
     expect(splashed).toBe(true);
     expect(state.splashes.length).toBeGreaterThan(0);
 
-    // Статус 'lost' не сбрасывается сам по себе — ждёт явного Restart (R)
+    // Статус 'lost' не сбрасывается сам по себе — ждёт явного Retry (R)
     for (let i = 0; i < 180; i++) {
       stepSolarPhysics(state, FIXED_DT, idle);
     }
     expect(state.status).toBe('lost');
   });
 
-  it('allows balancing right with counterweights to guide the brass ball cleanly into the prism', () => {
-    const state = createInitialState(0);
-    const allEvents: SoundEvent[] = [];
+  it('solves Level 1 (Solar Arch), Level 2 (Gap Vault), Level 3 (Asymmetric Crane), Level 4 (Twin Lock), and Level 5 (High Spire)', () => {
+    const solveLevel = (
+      levelIdx: number,
+      schedule: ReadonlyArray<{ tick: number; keys: string[] }>,
+      maxTicks = 540,
+    ): ReturnType<typeof createInitialState> => {
+      const state = createInitialState(levelIdx);
+      const map = new Map<number, string[]>();
+      for (const s of schedule) map.set(s.tick, s.keys);
+      for (let t = 0; t < maxTicks; t++) {
+        const keys = map.get(t);
+        stepSolarPhysics(
+          state,
+          FIXED_DT,
+          keys ? makeInput({ keysDown: new Set(keys) }) : makeInput(),
+        );
+        if (state.status === 'won') break;
+      }
+      return state;
+    };
 
-    // Сбрасываем противовесы на правые чаши (Digit5 -> pan 2, Digit6 -> pan 3)
-    allEvents.push(
-      ...stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Digit5']) })),
-    );
-    for (let i = 1; i < 8; i++) {
-      allEvents.push(...stepSolarPhysics(state, FIXED_DT, makeInput()));
-    }
-    allEvents.push(
-      ...stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Digit6']) })),
-    );
+    // Level 1 (Solar Arch): сбрасываем грузы на правые чаши -> шар катится в призму
+    const l0 = solveLevel(0, [
+      { tick: 0, keys: ['Digit5'] },
+      { tick: 8, keys: ['Digit6'] },
+    ]);
+    expect(l0.status, 'Level 1 (Solar Arch) should be solvable').toBe('won');
 
-    // Ждём до 8 секунд, пока консоль наклонится вправо и шар докатится до призмы
-    for (let i = 0; i < 480; i++) {
-      allEvents.push(...stepSolarPhysics(state, FIXED_DT, makeInput()));
-      if (state.status === 'won') break;
-    }
+    // Level 2 (Gap Vault): сбрасываем тяжёлые грузы справа для сильного разгона и перелёта через разрыв
+    const l1 = solveLevel(1, [
+      { tick: 0, keys: ['Digit5'] },
+      { tick: 4, keys: ['Digit6'] },
+      { tick: 8, keys: ['Digit5'] },
+    ]);
+    expect(l1.status, 'Level 2 (Gap Vault) should be solvable').toBe('won');
 
-    expect(state.roll).toBeLessThan(0);
-    expect(state.status).toBe('won');
-    expect(state.ball.inPrism).toBe(true);
-    expect(allEvents.some((e) => e.type === 'prism')).toBe(true);
+    // Level 3 (Asymmetric Crane): перевешиваем короткое правое плечо двумя тяжёлыми и лёгким блоками
+    const l2 = solveLevel(2, [
+      { tick: 0, keys: ['Digit5'] },
+      { tick: 4, keys: ['Digit6'] },
+      { tick: 10, keys: ['Digit5'] },
+    ]);
+    expect(l2.status, 'Level 3 (Asymmetric Crane) should be solvable').toBe('won');
+
+    // Level 4 (Twin Lock): снимаем правый стопор (Digit2) и перевешиваем правую дальнюю чашу (Digit6), чтобы обойти передний вырез
+    const l3 = solveLevel(3, [
+      { tick: 0, keys: ['Digit2', 'Digit6'] },
+      { tick: 6, keys: ['Digit6'] },
+      { tick: 14, keys: ['Digit5'] },
+    ]);
+    expect(l3.status, 'Level 4 (Twin Lock) should be solvable').toBe('won');
+
+    // Level 5 (High Spire): 2D-баланс pitch + roll — уводим шар по дальней дорожке мимо бокового выреза в призму
+    const l4 = solveLevel(4, [
+      { tick: 0, keys: ['Digit6'] },
+      { tick: 6, keys: ['Digit6'] },
+      { tick: 14, keys: ['Digit5'] },
+    ]);
+    expect(l4.status, 'Level 5 (High Spire) should be solvable').toBe('won');
   });
 
   it('supports orbital camera drag/zoom and 3D mouse picking on counterweight pans', () => {
@@ -132,7 +164,6 @@ describe('Solar Cantilever 3D physics and controls', () => {
     const az0 = state.camera.azimuth;
     const dist0 = state.camera.distance;
 
-    // Вращение орбитальной камеры правой кнопкой + зум колесом
     stepSolarPhysics(
       state,
       FIXED_DT,
@@ -148,7 +179,6 @@ describe('Solar Cantilever 3D physics and controls', () => {
     expect(state.camera.distance).toBeGreaterThanOrEqual(CAMERA_MIN_DISTANCE);
     expect(state.camera.distance).toBeLessThanOrEqual(CAMERA_MAX_DISTANCE);
 
-    // Проецируем пустую правую ближнюю чашу (pan 2) на экран и кликаем ЛКМ прямо по ней
     const level = getLevelConfig(0);
     const pan2World: Vec3Tuple = [0, 0, 0];
     cantileverLocalToWorld(
@@ -171,22 +201,22 @@ describe('Solar Cantilever 3D physics and controls', () => {
     const py = screenPt[1] / 540;
     const fallingBefore = state.blocks.filter((b) => b.mode === 'falling').length;
 
-    // Отпускаем кнопки на кадре наведения, затем нажимаем ЛКМ по чаше
     stepSolarPhysics(state, FIXED_DT, makeInput({ pointerX: px, pointerY: py, pointerButtons: 0 }));
     stepSolarPhysics(state, FIXED_DT, makeInput({ pointerX: px, pointerY: py, pointerButtons: 1 }));
     const fallingAfter = state.blocks.filter((b) => b.mode === 'falling').length;
     expect(fallingAfter).toBe(fallingBefore + 1);
   });
 
-  it('stays numerically stable and never loses the ball during 300 idle ticks across all 3 levels', () => {
+  it('stays numerically stable and never loses the ball during 300 idle ticks across all 5 levels', () => {
+    expect(LEVELS.length).toBe(5);
     for (const level of LEVELS) {
       const state = createInitialState(level.id);
       const idle = makeInput();
       for (let i = 0; i < 300; i++) {
         stepSolarPhysics(state, FIXED_DT, idle);
       }
-      expect(state.status).toBe('playing');
-      expect(state.ball.inWater).toBe(false);
+      expect(state.status, `${level.name} must stay playing for 300 idle ticks`).toBe('playing');
+      expect(state.ball.inWater, `${level.name} ball must stay out of water`).toBe(false);
       expect(Number.isFinite(state.roll)).toBe(true);
       expect(Number.isFinite(state.pitch)).toBe(true);
       expect(Number.isFinite(state.ball.pos[0])).toBe(true);

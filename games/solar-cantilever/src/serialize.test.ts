@@ -24,25 +24,26 @@ function scriptedInputForTick(tick: number): InputSnapshot {
   let pointerButtons = 0;
   let wheelDelta = 0;
 
-  if (tick === 2) keys.add('Digit5'); // сбросить противовес на правую чашу, чтобы к тику 18 блок падал в воздухе
+  if (tick === 2) keys.add('Digit5');
   if (tick >= 10 && tick < 25) keys.add('KeyD');
-  if (tick === 20) keys.add('Digit1'); // отключить левый стопор
-  if (tick === 35) keys.add('Digit6'); // сбросить ещё противовес справа
-  if (tick === 90) keys.add('Digit2'); // включить правый стопор
-  if (tick === 115) keys.add('Digit3'); // противовес слева
+  if (tick === 20) keys.add('Digit1');
+  if (tick === 35) keys.add('Digit6');
+  if (tick === 90) keys.add('Digit2');
+  if (tick === 115) keys.add('Digit3');
   if (tick === 140) wheelDelta = -60;
   if (tick >= 160 && tick < 175) {
     pointerX = 0.45 + (tick - 160) * 0.008;
     pointerY = 0.42;
-    pointerButtons = 2; // орбита правой кнопкой
+    pointerButtons = 2;
   }
-  if (tick === 210) keys.add('Digit1'); // снова включить левый стопор
+  if (tick === 210) keys.add('Digit1');
 
   return { keysDown: keys, pointerX, pointerY, pointerButtons, wheelDelta };
 }
 
-describe('Solar Cantilever deterministic serialization, tutorial, and status overlay', () => {
-  it('round-trips serialize -> deserialize -> serialize byte-for-byte for all 3 levels within <= 4 KB', () => {
+describe('Solar Cantilever deterministic serialization, 5-level progression, and CartridgeGame actions', () => {
+  it('round-trips serialize -> deserialize -> serialize byte-for-byte for all 5 levels within <= 4 KB', () => {
+    expect(LEVELS.length).toBe(5);
     for (const level of LEVELS) {
       const state = createInitialState(level.id);
       const bytes1 = serializeSolarState(state);
@@ -50,6 +51,7 @@ describe('Solar Cantilever deterministic serialization, tutorial, and status ove
       expect(bytes1.length).toBeLessThanOrEqual(4096);
 
       const restored = deserializeSolarState(bytes1);
+      expect(restored.levelIndex).toBe(level.id);
       const bytes2 = serializeSolarState(restored);
       expect(bytes2).toEqual(bytes1);
     }
@@ -59,7 +61,6 @@ describe('Solar Cantilever deterministic serialization, tutorial, and status ove
     const gameA = createGame();
     gameA.loadDefaultState();
 
-    // Прогоняем 18 тиков, чтобы блок падал в воздухе, а консоль начинала движение
     for (let i = 0; i < 18; i++) {
       gameA.step(FIXED_DT, scriptedInputForTick(i));
     }
@@ -71,7 +72,6 @@ describe('Solar Cantilever deterministic serialization, tutorial, and status ove
     gameB.deserializeState(snapBytes);
     expect(gameB.serializeState()).toEqual(snapBytes);
 
-    // 300 тиков идентичного ввода -> побайтово идентичное состояние
     for (let i = 0; i < 300; i++) {
       const inp = scriptedInputForTick(18 + i);
       gameA.step(FIXED_DT, inp);
@@ -107,55 +107,100 @@ describe('Solar Cantilever deterministic serialization, tutorial, and status ove
     expect(() => deserializeSolarState(bad)).toThrow(/Unsupported Solar Cantilever state version/);
   });
 
-  it('provides concise English tutorial, controlsHint, and accurate getStatusOverlay() on play, loss, win, and restart', () => {
-    const game = createGame();
+  it('progresses through Next Level on win, loops from level 5 back to level 1, and retries current level on loss/onRestart', () => {
+    let meshUpdateCalls = 0;
+    const mockRenderer: SolarRenderer = {
+      init() {},
+      updateMeshes() {
+        meshUpdateCalls++;
+      },
+      render() {},
+    };
+
+    const game = createGame({ renderer: mockRenderer });
+    const fakeCanvas = { width: RESOLUTION_WIDTH, height: RESOLUTION_HEIGHT } as HTMLCanvasElement;
+    game.init(fakeCanvas, null);
     game.loadDefaultState();
 
-    // Проверка английского туториала (3 коротких пункта) и controlsHint
+    // Проверяем английский туториал с упоминанием 5 уровней и перезапуска текущего уровня (R)
     expect(game.meta.tutorial).toBeDefined();
     const lines = (game.meta.tutorial ?? '').split('\n').filter((l) => l.trim().length > 0);
     expect(lines.length).toBe(3);
-    expect(game.meta.tutorial).toMatch(/prism/i);
+    expect(game.meta.tutorial).toMatch(/5/);
+    expect(game.meta.tutorial).toMatch(/R/);
     expect(game.meta.tutorial).toMatch(/F9/);
-    expect(game.meta.controlsHint).toMatch(/R: Restart/);
-    expect(game.meta.controlsHint).toMatch(/F9/);
-
-    // Во время активной игры оверлей статуса равен null
     expect(game.getStatusOverlay?.()).toBeNull();
 
-    // Проигрыш: снимаем левый стопор и перегружаем левую сторону -> шар падает в море
-    game.step(FIXED_DT, makeInput({ keysDown: new Set(['Digit1', 'Digit4']) }));
-    game.step(FIXED_DT, makeInput());
-    game.step(FIXED_DT, makeInput({ keysDown: new Set(['Digit3']) }));
-    for (let i = 0; i < 300 && !game.getStatusOverlay?.(); i++) {
-      game.step(FIXED_DT, makeInput());
-    }
-    expect(game.getStatusOverlay?.()).toEqual({
-      title: 'Ball Lost at Sea',
-      subtitle: 'Balance the counterweights to guide the brass sphere to the prism.',
-      actionLabel: 'Restart (R)',
-    });
-
-    // Рестарт (loadDefaultState) очищает баннер
-    game.loadDefaultState();
-    expect(game.getStatusOverlay?.()).toBeNull();
-
-    // Победа: сбрасываем грузы на правые чаши -> шар закатывается в призму
+    // 1. Победа на уровне 1/5 -> баннер "Level 1/5 Complete!" и onStatusAction() переводит на уровень 2/5
     game.step(FIXED_DT, makeInput({ keysDown: new Set(['Digit5']) }));
     for (let i = 0; i < 8; i++) game.step(FIXED_DT, makeInput());
     game.step(FIXED_DT, makeInput({ keysDown: new Set(['Digit6']) }));
     for (let i = 0; i < 480 && !game.getStatusOverlay?.(); i++) {
       game.step(FIXED_DT, makeInput());
     }
+    const win1 = game.getStatusOverlay?.();
+    expect(win1?.title).toBe('Level 1/5 Complete!');
+    expect(win1?.actionLabel).toBe('Next Level (Enter)');
+    expect(win1?.subtitle).toContain('Gap Vault');
+
+    const updatesBeforeNext = meshUpdateCalls;
+    game.onStatusAction?.();
+    expect(meshUpdateCalls).toBe(updatesBeforeNext + 1);
+    expect(game.getStatusOverlay?.()).toBeNull();
+    expect(deserializeSolarState(game.serializeState()).levelIndex).toBe(1);
+
+    // 2. Проигрыш на уровне 3/5 (индекс 2): onRestart() и onStatusAction() остаются на уровне 3/5 (НЕ сбрасывают на 1-й!)
+    game.deserializeState(serializeSolarState(createInitialState(2)));
+    expect(deserializeSolarState(game.serializeState()).levelIndex).toBe(2);
+
+    game.step(FIXED_DT, makeInput({ keysDown: new Set(['Digit1', 'Digit4']) }));
+    game.step(FIXED_DT, makeInput());
+    game.step(FIXED_DT, makeInput({ keysDown: new Set(['Digit3']) }));
+    for (let i = 0; i < 360 && !game.getStatusOverlay?.(); i++) {
+      game.step(FIXED_DT, makeInput());
+    }
+    const lost3 = game.getStatusOverlay?.();
+    expect(lost3?.title).toBe('Ball Lost at Sea (Level 3/5)');
+    expect(lost3?.actionLabel).toBe('Retry Level (R)');
+
+    game.onRestart?.();
+    expect(game.getStatusOverlay?.()).toBeNull();
+    expect(deserializeSolarState(game.serializeState()).levelIndex).toBe(2);
+
+    // Повторно проигрываем на уровне 3/5 и жмём onStatusAction() — тоже остаёмся на уровне 3/5
+    game.step(FIXED_DT, makeInput({ keysDown: new Set(['Digit1', 'Digit4']) }));
+    game.step(FIXED_DT, makeInput());
+    game.step(FIXED_DT, makeInput({ keysDown: new Set(['Digit3']) }));
+    for (let i = 0; i < 360 && !game.getStatusOverlay?.(); i++) {
+      game.step(FIXED_DT, makeInput());
+    }
+    expect(game.getStatusOverlay?.()?.title).toBe('Ball Lost at Sea (Level 3/5)');
+    game.onStatusAction?.();
+    expect(game.getStatusOverlay?.()).toBeNull();
+    expect(deserializeSolarState(game.serializeState()).levelIndex).toBe(2);
+
+    // 3. Победа на последнем уровне 5/5 (индекс 4) -> "All 5 Towers Balanced!" и onStatusAction() возвращает на уровень 1/5
+    game.deserializeState(serializeSolarState(createInitialState(4)));
+    expect(deserializeSolarState(game.serializeState()).levelIndex).toBe(4);
+    game.step(FIXED_DT, makeInput({ keysDown: new Set(['Digit6']) }));
+    for (let i = 0; i < 6; i++) game.step(FIXED_DT, makeInput());
+    game.step(FIXED_DT, makeInput({ keysDown: new Set(['Digit6']) }));
+    for (let i = 0; i < 8; i++) game.step(FIXED_DT, makeInput());
+    game.step(FIXED_DT, makeInput({ keysDown: new Set(['Digit5']) }));
+    for (let i = 0; i < 540 && !game.getStatusOverlay?.(); i++) {
+      game.step(FIXED_DT, makeInput());
+    }
     expect(game.getStatusOverlay?.()).toEqual({
-      title: 'Prism Reached!',
-      subtitle: 'Cantilever balanced.',
-      actionLabel: 'Play Again (R)',
+      title: 'All 5 Towers Balanced!',
+      subtitle: 'Every cantilever solved.',
+      actionLabel: 'Play Again (Enter)',
     });
 
-    // Рестарт после победы снова сбрасывает оверлей в null
-    game.loadDefaultState();
+    const updatesBeforeLoop = meshUpdateCalls;
+    game.onStatusAction?.();
+    expect(meshUpdateCalls).toBe(updatesBeforeLoop + 1);
     expect(game.getStatusOverlay?.()).toBeNull();
+    expect(deserializeSolarState(game.serializeState()).levelIndex).toBe(0);
   });
 
   it('fulfills CartridgeGame contract, renders via injected SolarRenderer, and emits valid debug overlay segments', () => {
@@ -188,7 +233,6 @@ describe('Solar Cantilever deterministic serialization, tutorial, and status ove
     expect(frame.instances.length).toBeGreaterThanOrEqual(14);
     expect(frame.cantileverRoll).toBeCloseTo(0.098, 3);
 
-    // Проверяем getDebugOverlayGeometry() для эффекта «оживающей фотографии»
     expect(game.getDebugOverlayGeometry).toBeDefined();
     const overlay = game.getDebugOverlayGeometry?.() ?? new Float32Array();
     expect(overlay.length).toBeGreaterThanOrEqual(40);

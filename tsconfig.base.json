@@ -1,0 +1,28 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+    "strict": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "types": [],
+    "paths": {
+      "@playnewgame/cartridge-core": ["./packages/cartridge-core/src/index.ts"],
+      "@playnewgame/cartridge-core/*": ["./packages/cartridge-core/src/*"],
+      "@playnewgame/proc-kit": ["./packages/proc-kit/src/index.ts"],
+      "@playnewgame/proc-kit/*": ["./packages/proc-kit/src/*"],
+      "@playnewgame/web-player": ["./packages/web-player/src/index.ts"],
+      "@playnewgame/web-player/*": ["./packages/web-player/src/*"]
+    }
+  }
+}

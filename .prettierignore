@@ -1,0 +1,13 @@
+node_modules
+dist
+coverage
+test-results
+playwright-report
+.vite
+sandbox
+package-lock.json
+.claude
+.agents
+.codex
+docs
+*.md

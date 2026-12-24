@@ -18,7 +18,13 @@ interface CartridgeCatalogEntry {
   sizeBytes: number;
 }
 
-const SHOWCASE_ORDER = ['lamplight-pursuit', 'solar-cantilever', 'jade-serpent', 'horizon-drift'];
+const SHOWCASE_ORDER = [
+  'lamplight-pursuit',
+  'solar-cantilever',
+  'jade-serpent',
+  'horizon-drift',
+  'chroma-snake',
+];
 
 const KNOWN_TITLES: Record<string, { title: string; subtitle: string }> = {
   'lamplight-pursuit': {
@@ -36,6 +42,10 @@ const KNOWN_TITLES: Record<string, { title: string; subtitle: string }> = {
   'horizon-drift': {
     title: 'Horizon Drift',
     subtitle: '3D закатная пустыня · багги, дрифт, трамплины и нитро',
+  },
+  'chroma-snake': {
+    title: 'Chroma Snake',
+    subtitle: '2D цветная змейка · собрана внешним ИИ по скиллу PlayNewGame',
   },
   test: {
     title: 'Bouncing Square',

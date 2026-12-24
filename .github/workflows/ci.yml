@@ -48,13 +48,14 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Build cartridges (test + 4 showcase games)
+      - name: Build cartridges (test + 5 showcase games)
         run: |
           npm run build:cartridge -- test
           npm run build:cartridge -- lamplight-pursuit
           npm run build:cartridge -- solar-cantilever
           npm run build:cartridge -- jade-serpent
           npm run build:cartridge -- horizon-drift
+          npm run build:cartridge -- chroma-snake
 
       - name: Validate built and showcase cartridges
         run: |
@@ -63,17 +64,19 @@ jobs:
           npm run validate -- dist/cartridges/solar-cantilever.png
           npm run validate -- dist/cartridges/jade-serpent.png
           npm run validate -- dist/cartridges/horizon-drift.png
+          npm run validate -- dist/cartridges/chroma-snake.png
           npm run validate -- showcase/lamplight-pursuit.png
           npm run validate -- showcase/solar-cantilever.png
           npm run validate -- showcase/jade-serpent.png
           npm run validate -- showcase/horizon-drift.png
+          npm run validate -- showcase/chroma-snake.png
 
       - name: Build web-player
         run: npm run build --workspace=@playnewgame/web-player
 
       - name: Run Playwright E2E gates
         env:
-          CARTRIDGE_PATHS: dist/cartridges/test.png,showcase/lamplight-pursuit.png,showcase/solar-cantilever.png,showcase/jade-serpent.png,showcase/horizon-drift.png
+          CARTRIDGE_PATHS: dist/cartridges/test.png,showcase/lamplight-pursuit.png,showcase/solar-cantilever.png,showcase/jade-serpent.png,showcase/horizon-drift.png,showcase/chroma-snake.png
         run: npm run e2e
 
       - name: Upload Playwright artifacts on failure

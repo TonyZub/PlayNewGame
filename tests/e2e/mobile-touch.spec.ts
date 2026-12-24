@@ -52,6 +52,12 @@ const MOBILE_CARTRIDGES: readonly MobileCartridgeSpec[] = [
     profile: 'dpad',
     expectedKeys: ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'],
   },
+  {
+    id: 'chroma-snake',
+    filePath: path.resolve(REPO_ROOT, 'showcase/chroma-snake.png'),
+    profile: 'custom',
+    expectedKeys: [],
+  },
 ];
 
 function runNpmScript(args: string[]): { status: number | null; output: string } {
@@ -306,7 +312,13 @@ test.describe('Mobile & Tablet Touch E2E gate', () => {
         `Горизонтальное переполнение web-player на ${testInfo.project.name}: ${overflow.scrollWidth} > ${overflow.innerWidth}`,
       ).toBeLessThanOrEqual(overflow.innerWidth + 1);
 
-      for (const id of ['lamplight-pursuit', 'solar-cantilever', 'jade-serpent', 'horizon-drift']) {
+      for (const id of [
+        'lamplight-pursuit',
+        'solar-cantilever',
+        'jade-serpent',
+        'horizon-drift',
+        'chroma-snake',
+      ]) {
         await expect(page.locator(`[data-gallery-card="${id}"]`)).toBeVisible();
       }
 

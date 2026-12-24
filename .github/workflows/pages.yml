@@ -42,15 +42,18 @@ jobs:
           npm run build:cartridge -- solar-cantilever
           npm run build:cartridge -- jade-serpent
           npm run build:cartridge -- horizon-drift
+          npm run build:cartridge -- chroma-snake
           npm run validate -- dist/cartridges/lamplight-pursuit.png
           npm run validate -- dist/cartridges/solar-cantilever.png
           npm run validate -- dist/cartridges/jade-serpent.png
           npm run validate -- dist/cartridges/horizon-drift.png
+          npm run validate -- dist/cartridges/chroma-snake.png
           mkdir -p showcase
           cp dist/cartridges/lamplight-pursuit.png showcase/lamplight-pursuit.png
           cp dist/cartridges/solar-cantilever.png showcase/solar-cantilever.png
           cp dist/cartridges/jade-serpent.png showcase/jade-serpent.png
           cp dist/cartridges/horizon-drift.png showcase/horizon-drift.png
+          cp dist/cartridges/chroma-snake.png showcase/chroma-snake.png
 
       - name: Build web-player
         run: npm run build --workspace=@playnewgame/web-player

@@ -65,6 +65,7 @@ const KEY_BIT_PAN0 = 1 << 5;
 const KEY_BIT_PAN1 = 1 << 6;
 const KEY_BIT_PAN2 = 1 << 7;
 const KEY_BIT_PAN3 = 1 << 8;
+const KEY_BIT_RESET_CAM = 1 << 9;
 
 const tmpVecA = vec3();
 const tmpVecB = vec3();
@@ -502,6 +503,7 @@ function readKeysMask(keys: Set<string>): number {
   if (keys.has('Digit4')) m |= KEY_BIT_PAN1;
   if (keys.has('Digit5')) m |= KEY_BIT_PAN2;
   if (keys.has('Digit6')) m |= KEY_BIT_PAN3;
+  if (keys.has('KeyC')) m |= KEY_BIT_RESET_CAM;
   return m;
 }
 
@@ -584,13 +586,15 @@ function updateHoverTargets(
   state: SolarState,
   level: LevelConfig,
   ray: WorldRay,
+  isTouch: boolean,
 ): { blockIdx: number; panIdx: number; stopperIdx: number } {
+  const touchScale = isTouch ? 1.25 : 1.0;
   let blockIdx = -1;
   let bestBlockT = Infinity;
   for (let i = 0; i < state.blocks.length; i++) {
     const b = state.blocks[i];
     if (b.mode === 'sunk') continue;
-    const hitR = getBlockHalfExtent(b.massClass) * 1.45;
+    const hitR = getBlockHalfExtent(b.massClass) * 1.45 * touchScale;
     const t = raySphereIntersect(ray, b.pos, hitR);
     if (t >= 0 && t < bestBlockT) {
       bestBlockT = t;
@@ -603,7 +607,7 @@ function updateHoverTargets(
   const panWorld: Vec3Tuple = [0, 0, 0];
   for (let i = 0; i < level.pans.length; i++) {
     cantileverLocalToWorld(panWorld, level.pans[i].localPos, state.roll, state.pitch, level.pivotY);
-    const t = raySphereIntersect(ray, panWorld, level.pans[i].radius * 1.18);
+    const t = raySphereIntersect(ray, panWorld, level.pans[i].radius * 1.18 * touchScale);
     if (t >= 0 && t < bestPanT) {
       bestPanT = t;
       panIdx = i;
@@ -621,7 +625,7 @@ function updateHoverTargets(
       (st.pierAnchor[1] + cantAnchor[1]) * 0.5,
       (st.pierAnchor[2] + cantAnchor[2]) * 0.5,
     ];
-    const t = raySphereIntersect(ray, mid, 0.72);
+    const t = raySphereIntersect(ray, mid, 0.72 * touchScale);
     if (t >= 0 && t < bestStopperT) {
       bestStopperT = t;
       stopperIdx = i;
@@ -695,7 +699,14 @@ function handleControls(
     );
   }
 
-  // Переключение гидравлических стопоров с клавиатуры
+  // Сброс орбитальной камеры (клавиша C и кнопка Reset Cam в сенсорном профиле 'orbit')
+  if ((justPressedKeys & KEY_BIT_RESET_CAM) !== 0) {
+    state.camera.azimuth = f32(level.initialCamera.azimuth);
+    state.camera.elevation = f32(level.initialCamera.elevation);
+    state.camera.distance = f32(level.initialCamera.distance);
+  }
+
+  // Переключение гидравлических стопоров с клавиатуры и touch-кнопок (KeyQ / KeyE)
   if ((justPressedKeys & KEY_BIT_STOPPER_L) !== 0) toggleStopper(state, 0, sounds);
   if ((justPressedKeys & KEY_BIT_STOPPER_R) !== 0) toggleStopper(state, 1, sounds);
 
@@ -711,7 +722,7 @@ function handleControls(
     state.camera.distance,
   );
   const ray = screenToRay(input.pointerX, input.pointerY, cam);
-  const hover = updateHoverTargets(state, level, ray);
+  const hover = updateHoverTargets(state, level, ray, input.isTouch === true);
 
   if ((justPressedKeys & KEY_BIT_SPACE) !== 0 && state.status === 'playing') {
     const targetPan = hover.panIdx >= 0 ? hover.panIdx : state.roll >= 0 ? 2 : 0;

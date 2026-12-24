@@ -207,6 +207,101 @@ describe('Solar Cantilever 3D physics and controls (5 levels)', () => {
     expect(fallingAfter).toBe(fallingBefore + 1);
   });
 
+  it('handles touch orbit profile keys (KeyQ/KeyE/Space/KeyC) and touch drag/tap without first-frame jump', () => {
+    const state = createInitialState(0);
+    const level = getLevelConfig(0);
+    const az0 = state.camera.azimuth;
+    const el0 = state.camera.elevation;
+
+    // 1. Первое касание пустого неба (без предшествующего hover) не должно скачком поворачивать камеру
+    stepSolarPhysics(
+      state,
+      FIXED_DT,
+      makeInput({ pointerX: 0.12, pointerY: 0.14, pointerButtons: 1, isTouch: true }),
+    );
+    expect(state.camera.azimuth).toBeCloseTo(az0, 5);
+    expect(state.camera.elevation).toBeCloseTo(el0, 5);
+
+    // 2. Перетаскивание пальцем по небу плавно вращает орбитальную камеру
+    stepSolarPhysics(
+      state,
+      FIXED_DT,
+      makeInput({ pointerX: 0.28, pointerY: 0.22, pointerButtons: 1, isTouch: true }),
+    );
+    expect(state.camera.azimuth).not.toBeCloseTo(az0, 3);
+    expect(state.camera.elevation).not.toBeCloseTo(el0, 3);
+    // Отпускаем палец
+    stepSolarPhysics(
+      state,
+      FIXED_DT,
+      makeInput({ pointerX: 0.28, pointerY: 0.22, pointerButtons: 0, isTouch: true }),
+    );
+
+    // 3. Кнопка Reset Cam (KeyC) возвращает камеру в стартовое положение уровня
+    stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['KeyC']), isTouch: true }));
+    expect(state.camera.azimuth).toBeCloseTo(level.initialCamera.azimuth, 5);
+    expect(state.camera.elevation).toBeCloseTo(level.initialCamera.elevation, 5);
+    expect(state.camera.distance).toBeCloseTo(level.initialCamera.distance, 5);
+
+    // 4. Кнопки L Stop (KeyQ) и R Stop (KeyE) переключают оба гидравлических стопора
+    const leftBefore = state.stoppers[0].engaged;
+    const rightBefore = state.stoppers[1].engaged;
+    stepSolarPhysics(
+      state,
+      FIXED_DT,
+      makeInput({ keysDown: new Set(['KeyQ', 'KeyE']), isTouch: true }),
+    );
+    expect(state.stoppers[0].engaged).toBe(!leftBefore);
+    expect(state.stoppers[1].engaged).toBe(!rightBefore);
+
+    // 5. Кнопка Drop (Space) сбрасывает противовес
+    const fallingBeforeDrop = state.blocks.filter((b) => b.mode === 'falling').length;
+    stepSolarPhysics(state, FIXED_DT, makeInput({ keysDown: new Set(['Space']), isTouch: true }));
+    expect(state.blocks.filter((b) => b.mode === 'falling').length).toBe(fallingBeforeDrop + 1);
+
+    // 6. Прямой тап пальцем по блоку на причале (без hover) берёт его в drag, а отпускание сбрасывает
+    const reserveBlock = state.blocks.find((b) => b.mode === 'reserve');
+    expect(reserveBlock).toBeDefined();
+    if (!reserveBlock) return;
+    const cam = buildCameraMatrices(
+      state.camera.azimuth,
+      state.camera.elevation,
+      state.camera.distance,
+    );
+    const pt = projectWorldToScreen(reserveBlock.pos, cam.viewProj);
+    expect(pt).not.toBeNull();
+    if (!pt) return;
+
+    stepSolarPhysics(
+      state,
+      FIXED_DT,
+      makeInput({ pointerX: pt[0] / 960, pointerY: pt[1] / 540, pointerButtons: 1, isTouch: true }),
+    );
+    expect(state.interaction.dragBlockIdx).toBeGreaterThanOrEqual(0);
+    // Плавно перетаскиваем пальцем к правой чаше 2 (10 тиков ~ 167 мс) и отпускаем -> falling
+    const pan2W: Vec3Tuple = [0, 0, 0];
+    cantileverLocalToWorld(pan2W, level.pans[2].localPos, state.roll, state.pitch, level.pivotY);
+    const pan2Pt = projectWorldToScreen([pan2W[0], pan2W[1] + 2.4, pan2W[2]], cam.viewProj);
+    expect(pan2Pt).not.toBeNull();
+    if (!pan2Pt) return;
+    const tx = pan2Pt[0] / 960;
+    const ty = pan2Pt[1] / 540;
+    for (let i = 0; i < 10; i++) {
+      stepSolarPhysics(
+        state,
+        FIXED_DT,
+        makeInput({ pointerX: tx, pointerY: ty, pointerButtons: 1, isTouch: true }),
+      );
+    }
+    stepSolarPhysics(
+      state,
+      FIXED_DT,
+      makeInput({ pointerX: tx, pointerY: ty, pointerButtons: 0, isTouch: true }),
+    );
+    expect(state.interaction.dragBlockIdx).toBe(-1);
+    expect(reserveBlock.mode).toBe('falling');
+  });
+
   it('stays numerically stable and never loses the ball during 300 idle ticks across all 5 levels', () => {
     expect(LEVELS.length).toBe(5);
     for (const level of LEVELS) {

@@ -219,6 +219,7 @@ describe('Solar Cantilever deterministic serialization, 5-level progression, and
     const game = createGame({ renderer: mockRenderer });
     expect(game.meta.id).toBe('solar-cantilever');
     expect(game.meta.resolution).toEqual([RESOLUTION_WIDTH, RESOLUTION_HEIGHT]);
+    expect(game.meta.touchControls).toBe('orbit');
 
     const fakeCanvas = { width: RESOLUTION_WIDTH, height: RESOLUTION_HEIGHT } as HTMLCanvasElement;
     game.init(fakeCanvas, null);

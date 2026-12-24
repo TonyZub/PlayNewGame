@@ -34,12 +34,13 @@ export function createGame(options?: CreateSolarGameOptions): CartridgeGame {
     version: SOLAR_STATE_VERSION,
     resolution: [RESOLUTION_WIDTH, RESOLUTION_HEIGHT],
     controlsHint:
-      'Click pans / drag blocks: balance • 1/2 (Q/E): stoppers • Drag sky / WASD: orbit • R: Retry level • F9: Save .png',
+      'Click/tap pans or drag blocks: balance • Q/E (1/2): stoppers • Drag sky / WASD: orbit • C: reset cam • R: Retry • F9: Save .png',
     tutorial: [
       `Goal: Solve all ${totalLevels} architectural balance towers by guiding the brass sphere into the glowing cyan prism.`,
-      'Controls: Click side pans or drag terracotta counterweights to shift roll & pitch; press 1/2 (Q/E) for hydraulic stoppers; drag sky or use WASD/scroll to orbit.',
+      'Controls: Tap/click side pans or drag terracotta counterweights to shift roll & pitch; Q/E (1/2) toggle hydraulic stoppers; drag sky or WASD to orbit (C resets camera).',
       'Levels & Save: Press R to retry the current level, Enter/Space after a clear for the next tower, or F9 (Snap) to save this exact moment as a .png.',
     ].join('\n'),
+    touchControls: 'orbit',
   };
 
   let state: SolarState = createInitialState(0);

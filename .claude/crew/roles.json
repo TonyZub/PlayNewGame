@@ -122,6 +122,8 @@
         "packages/proc-kit",
         "games/lamplight-pursuit/src/render",
         "games/solar-cantilever/src/render",
+        "games/jade-serpent/src/render",
+        "games/horizon-drift/src/render",
         "docs/proc"
       ],
       "mcp": [],
@@ -132,7 +134,8 @@
     },
     "lamplight": {
       "zones": [
-        "games/lamplight-pursuit"
+        "games/lamplight-pursuit",
+        "games/jade-serpent"
       ],
       "mcp": [],
       "prompt": [
@@ -142,7 +145,8 @@
     },
     "solar": {
       "zones": [
-        "games/solar-cantilever"
+        "games/solar-cantilever",
+        "games/horizon-drift"
       ],
       "mcp": [],
       "prompt": [

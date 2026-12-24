@@ -1,7 +1,8 @@
 /**
- * Точка входа веб-плеера PlayNewGame (GitHub Pages).
+ * Точка входа веб-плеера PlayNewGame (playnewgame.dev).
  * Объединяет галерею, Drag & Drop, анимацию «оживающей фотографии»,
- * изолированный SandboxHost и сворачиваемую панель XRayInspector.
+ * изолированный SandboxHost, сворачиваемую панель XRayInspector,
+ * AI Cartridge Builder и переключатель языка EN / RU (#lang-toggle).
  */
 
 import './styles.css';
@@ -15,20 +16,19 @@ import {
   type StageState,
 } from './dropzone';
 import {
+  applyDocumentLocale,
+  detectInitialLocale,
+  getMessages,
+  persistLocale,
+  type Locale,
+} from './i18n';
+import {
   SandboxHost,
   inspectCartridgeBytes,
   triggerCartridgeDownload,
   type LoadedCartridge,
 } from './sandbox-host';
 import { XRayInspector } from './xray-inspector';
-
-const STAGE_LABELS: Record<StageState, string> = {
-  idle: 'Ожидание картриджа',
-  holding: 'Стоп-кадр (150 мс)',
-  scanning: 'Сканирование X-Ray (250 мс)',
-  live: 'В эфире · Sandbox',
-  error: 'Ошибка формата',
-};
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -43,10 +43,20 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
 
 export interface WebPlayerHandle {
   loadBytes(bytes: Uint8Array, fileName: string): Promise<void>;
+  setLocale(locale: Locale): void;
+  getLocale(): Locale;
   destroy(): void;
 }
 
 export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
+  let locale: Locale = detectInitialLocale();
+  applyDocumentLocale(locale);
+
+  let currentStageState: StageState = 'idle';
+  let activeCartridge: LoadedCartridge | null = null;
+  let activeFileName: string | null = null;
+  let galleryItems: GalleryCartridge[] = [];
+
   const shell = createEl('div', 'app-shell');
 
   // Скрытый file input для выбора .png с диска
@@ -54,30 +64,41 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
   fileInput.type = 'file';
   fileInput.accept = 'image/png,.png';
   fileInput.setAttribute('data-file-input', '');
-  fileInput.setAttribute('aria-label', 'Выбрать PNG-картридж');
 
   // Верхняя панель
   const topbar = createEl('header', 'topbar');
   const brand = createEl('div', 'brand');
   brand.append(createEl('span', 'brand-mark', '.PNG'));
   const brandText = createEl('div', 'brand-text');
-  brandText.append(
-    createEl('h1', undefined, 'PlayNewGame'),
-    createEl('p', undefined, 'Целая игра в одном .png — оживает в плеере и работает офлайн'),
-  );
+  const brandTitle = createEl('h1', undefined, 'PlayNewGame');
+  const brandTagline = createEl('p');
+  brandText.append(brandTitle, brandTagline);
   brand.append(brandText);
 
   const topActions = createEl('div', 'topbar-actions');
-  const openBtn = createEl('button', 'btn btn-primary', 'Открыть .png');
+
+  const langToggleBtn = createEl('button', 'btn btn-ghost lang-toggle');
+  langToggleBtn.id = 'lang-toggle';
+  langToggleBtn.type = 'button';
+  langToggleBtn.setAttribute('data-lang-toggle', '');
+  const langEnSpan = createEl('span', 'lang-opt', 'EN');
+  langEnSpan.setAttribute('data-lang-opt', 'en');
+  const langSep = createEl('span', 'lang-sep', '|');
+  langSep.setAttribute('aria-hidden', 'true');
+  const langRuSpan = createEl('span', 'lang-opt', 'RU');
+  langRuSpan.setAttribute('data-lang-opt', 'ru');
+  langToggleBtn.append(langEnSpan, langSep, langRuSpan);
+
+  const openBtn = createEl('button', 'btn btn-primary');
   openBtn.type = 'button';
   openBtn.setAttribute('data-open-file', '');
   openBtn.addEventListener('click', () => fileInput.click());
 
-  const headerXrayBtn = createEl('button', 'btn btn-secondary', 'X-Ray');
+  const headerXrayBtn = createEl('button', 'btn btn-secondary');
   headerXrayBtn.type = 'button';
   headerXrayBtn.setAttribute('data-header-xray-toggle', '');
 
-  topActions.append(openBtn, headerXrayBtn);
+  topActions.append(langToggleBtn, openBtn, headerXrayBtn);
   topbar.append(brand, topActions);
 
   // Основная сетка
@@ -87,11 +108,9 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
   // Сцена плеера + Dropzone + «оживающая фотография» + Sandbox iframe
   const stageFrame = createEl('section', 'stage-frame');
   stageFrame.setAttribute('data-player-stage', '');
-  stageFrame.setAttribute('aria-label', 'Игровая сцена и зона перетаскивания PNG');
 
   const sandboxContainer = createEl('div', 'stage-sandbox');
   const photoImg = createEl('img', 'stage-photo');
-  photoImg.alt = 'Стоп-кадр картриджа';
   photoImg.setAttribute('data-living-photo', '');
 
   const scanCanvas = createEl('canvas', 'stage-scan-overlay');
@@ -99,50 +118,44 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
 
   const dropOverlay = createEl('div', 'dropzone-overlay');
   dropOverlay.setAttribute('data-dropzone', '');
-  dropOverlay.append(
-    createEl('div', 'dropzone-icon', 'PNG'),
-    createEl('h2', 'dropzone-title', 'Перетащите .png-картридж сюда'),
-    createEl(
-      'p',
-      'dropzone-desc',
-      'Картинка оживёт с того же кадра в изолированном sandbox iframe, а справа откроется X-Ray разбор всех байтов файла.',
-    ),
-  );
-  const pickBtn = createEl('button', 'btn btn-primary', 'Выбрать .png с диска');
+  const dropTitle = createEl('h2', 'dropzone-title');
+  const dropDesc = createEl('p', 'dropzone-desc');
+  const pickBtn = createEl('button', 'btn btn-primary');
   pickBtn.type = 'button';
   pickBtn.addEventListener('click', () => fileInput.click());
-  dropOverlay.append(pickBtn);
+  dropOverlay.append(createEl('div', 'dropzone-icon', 'PNG'), dropTitle, dropDesc, pickBtn);
 
   const errorOverlay = createEl('div', 'stage-error');
   errorOverlay.setAttribute('data-stage-error', '');
-  const errorTitle = createEl('h2', 'stage-error-title', 'Не удалось запустить картридж');
+  const errorTitle = createEl('h2', 'stage-error-title');
   const errorMsg = createEl('p', 'stage-error-msg', '');
-  const errorRetryBtn = createEl('button', 'btn btn-secondary', 'Выбрать другой .png');
+  const errorRetryBtn = createEl('button', 'btn btn-secondary');
   errorRetryBtn.type = 'button';
   errorRetryBtn.addEventListener('click', () => fileInput.click());
   errorOverlay.append(errorTitle, errorMsg, errorRetryBtn);
 
   const dragHint = createEl('div', 'drag-hint');
-  dragHint.append(createEl('div', 'drag-hint-pill', 'Отпустите .png-картридж для запуска'));
+  const dragHintPill = createEl('div', 'drag-hint-pill');
+  dragHint.append(dragHintPill);
 
   stageFrame.append(sandboxContainer, photoImg, scanCanvas, dropOverlay, errorOverlay, dragHint);
 
   // Нижняя панель управления сценой
   const toolbar = createEl('div', 'stage-toolbar');
   const stageMeta = createEl('div', 'stage-meta');
-  const stagePill = createEl('span', 'stage-pill', STAGE_LABELS.idle);
+  const stagePill = createEl('span', 'stage-pill');
   stagePill.setAttribute('data-stage-pill', '');
-  const stageFileName = createEl('span', 'stage-filename', 'Файл не выбран');
+  const stageFileName = createEl('span', 'stage-filename');
   stageFileName.setAttribute('data-stage-filename', '');
   stageMeta.append(stagePill, stageFileName);
 
   const stageActions = createEl('div', 'stage-actions');
-  const reloadBtn = createEl('button', 'btn btn-ghost', 'Перезапустить');
+  const reloadBtn = createEl('button', 'btn btn-ghost');
   reloadBtn.type = 'button';
   reloadBtn.disabled = true;
   reloadBtn.setAttribute('data-stage-reload', '');
 
-  const downloadBtn = createEl('button', 'btn btn-secondary', 'Скачать .png');
+  const downloadBtn = createEl('button', 'btn btn-secondary');
   downloadBtn.type = 'button';
   downloadBtn.disabled = true;
   downloadBtn.setAttribute('data-stage-download', '');
@@ -153,20 +166,15 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
   // Галерея картриджей
   const gallerySection = createEl('section', 'gallery-section');
   const galleryHeader = createEl('div', 'gallery-header');
-  galleryHeader.append(
-    createEl('h2', undefined, 'Галерея картриджей'),
-    createEl(
-      'p',
-      undefined,
-      'Нажмите «Запустить» или скачайте .png и переименуйте в .html для запуска офлайн',
-    ),
-  );
+  const galleryTitle = createEl('h2');
+  const galleryHint = createEl('p');
+  galleryHeader.append(galleryTitle, galleryHint);
   const galleryGrid = createEl('div', 'gallery-grid');
   galleryGrid.setAttribute('data-gallery-grid', '');
   gallerySection.append(galleryHeader, galleryGrid);
 
-  // Карточка «Создай свою игру с ИИ»
-  const aiPromptSection = createAiPromptSection();
+  // Карточка «Создай свою игру с ИИ» / «Create Your Own Game with AI»
+  const aiPromptSection = createAiPromptSection({ locale });
 
   stageCol.append(stageFrame, toolbar, gallerySection, aiPromptSection.element);
 
@@ -174,6 +182,7 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
   const xrayCol = createEl('div', 'xray-column');
   const xrayInspector = new XRayInspector(xrayCol, {
     initiallyCollapsed: false,
+    locale,
     onCollapseChange: (collapsed) => {
       workspace.classList.toggle('is-xray-collapsed', collapsed);
       headerXrayBtn.setAttribute('aria-pressed', String(!collapsed));
@@ -190,12 +199,73 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
 
   // Контроллеры
   const sandboxHost = new SandboxHost(sandboxContainer);
-  let activeCartridge: LoadedCartridge | null = null;
-  let galleryItems: GalleryCartridge[] = [];
+
+  const refreshGallery = (): void => {
+    renderGallery({
+      container: galleryGrid,
+      cartridges: galleryItems,
+      activeFileName: activeCartridge?.fileName ?? null,
+      locale,
+      onLaunch: (item) => {
+        void launchGalleryItem(item);
+      },
+    });
+  };
+
+  const applyLocaleToUi = (): void => {
+    const m = getMessages(locale);
+    applyDocumentLocale(locale);
+
+    fileInput.setAttribute('aria-label', m.fileInputAria);
+    brandTagline.textContent = m.brandTagline;
+    openBtn.textContent = m.openPng;
+    headerXrayBtn.textContent = m.xrayBtn;
+
+    langToggleBtn.setAttribute('aria-label', m.langToggleAria);
+    langToggleBtn.setAttribute('data-locale', locale);
+    langEnSpan.classList.toggle('is-active', locale === 'en');
+    langRuSpan.classList.toggle('is-active', locale === 'ru');
+
+    stageFrame.setAttribute('aria-label', m.stageAria);
+    photoImg.alt = m.livingPhotoAlt;
+    dropTitle.textContent = m.dropTitle;
+    dropDesc.textContent = m.dropDesc;
+    pickBtn.textContent = m.pickFile;
+    dragHintPill.textContent = m.dragHint;
+    errorTitle.textContent = m.errorTitle;
+    errorRetryBtn.textContent = m.errorRetry;
+
+    stagePill.textContent = m.stageLabels[currentStageState];
+    stagePill.setAttribute('data-state', currentStageState);
+    if (!activeFileName) {
+      stageFileName.textContent = m.noFileSelected;
+    }
+
+    reloadBtn.textContent = m.reload;
+    downloadBtn.textContent = m.downloadPng;
+
+    galleryTitle.textContent = m.galleryTitle;
+    galleryHint.textContent = m.galleryHint;
+
+    xrayInspector.setLocale(locale);
+    aiPromptSection.setLocale(locale);
+    refreshGallery();
+  };
+
+  const setLocale = (nextLocale: Locale): void => {
+    locale = nextLocale;
+    persistLocale(locale);
+    applyLocaleToUi();
+  };
+
+  langToggleBtn.addEventListener('click', () => {
+    setLocale(locale === 'en' ? 'ru' : 'en');
+  });
 
   const transition = new LivingPhotoTransition(stageFrame, photoImg, scanCanvas, {
     onStateChange: (state) => {
-      stagePill.textContent = STAGE_LABELS[state];
+      currentStageState = state;
+      stagePill.textContent = getMessages(locale).stageLabels[state];
       stagePill.setAttribute('data-state', state);
     },
     onReveal: () => {
@@ -203,27 +273,20 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
     },
   });
 
-  const refreshGallery = (): void => {
-    renderGallery({
-      container: galleryGrid,
-      cartridges: galleryItems,
-      activeFileName: activeCartridge?.fileName ?? null,
-      onLaunch: (item) => {
-        void launchGalleryItem(item);
-      },
-    });
-  };
+  applyLocaleToUi();
 
   const showError = (message: string, fileName?: string): void => {
     sandboxHost.unmount();
     transition.setError();
     errorMsg.textContent = message;
     if (fileName) {
+      activeFileName = fileName;
       stageFileName.textContent = fileName;
     }
   };
 
   const loadBytes = async (bytes: Uint8Array, fileName: string): Promise<void> => {
+    activeFileName = fileName;
     stageFileName.textContent = fileName;
     try {
       const cartridge = await inspectCartridgeBytes(bytes, { fileName });
@@ -234,10 +297,7 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
       refreshGallery();
 
       if (!cartridge.parsed.engineJs) {
-        showError(
-          'В PNG-файле не найден встроенный движок #png-engine. Справа показан X-Ray разбор чанков.',
-          fileName,
-        );
+        showError(getMessages(locale).errorNoEngine, fileName);
         return;
       }
 
@@ -265,7 +325,7 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
     try {
       const response = await fetch(item.url, { cache: 'no-store' });
       if (!response.ok) {
-        throw new Error(`Не удалось загрузить ${item.fileName} (HTTP ${response.status})`);
+        throw new Error(getMessages(locale).errorLoadFailed(item.fileName, response.status));
       }
       const bytes = new Uint8Array(await response.arrayBuffer());
       await loadBytes(bytes, item.fileName);
@@ -290,6 +350,7 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
   const detachDropzone = attachDropzone({
     dropTarget: stageFrame,
     fileInput,
+    getLocale: () => locale,
     onFileSelected: (bytes, fileName) => loadBytes(bytes, fileName),
     onError: (msg) => showError(msg),
   });
@@ -320,6 +381,10 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
 
   return {
     loadBytes,
+    setLocale,
+    getLocale(): Locale {
+      return locale;
+    },
     destroy(): void {
       detachDropzone();
       window.removeEventListener('dragover', onWindowDragOver);

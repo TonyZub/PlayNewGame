@@ -4,6 +4,7 @@
  * Источник требований: docs/SPEC.md §6.5.
  */
 
+import { getMessages, type Locale } from './i18n';
 import {
   MAX_CARTRIDGE_BYTES,
   triggerCartridgeDownload,
@@ -47,17 +48,10 @@ export interface XRayReport {
   readonly budget: XRayBudgetBreakdown;
 }
 
-const CHUNK_DESCRIPTIONS: Record<string, string> = {
-  IHDR: 'Заголовок изображения (размер, 8-bit RGB)',
-  IDAT: 'Сжатые пиксели скриншота (санитизированный zlib)',
-  pnGm: 'Канонический бинарный сейв PlayNewGame (PG01)',
-  IEND: 'Конец PNG-потока (стоп для просмотрщиков)',
-  POLYGLOT_TAIL: 'HTML Reset Guard + Base64-зеркало + движок JS',
-};
-
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} Б`;
-  return `${(bytes / 1024).toFixed(2)} КБ`;
+export function formatBytes(bytes: number, locale: Locale = 'ru'): string {
+  const m = getMessages(locale);
+  if (bytes < 1024) return `${bytes} ${m.byteUnitB}`;
+  return `${(bytes / 1024).toFixed(2)} ${m.byteUnitKB}`;
 }
 
 export function formatHexOffset(offset: number): string {
@@ -77,15 +71,16 @@ function ratioPercent(part: number, total: number): number {
  * Преобразует разобранный картридж в структурированный отчёт X-Ray.
  * Формулы бюджета синхронизированы с CLI-валидатором `tools/validate-cartridge.ts`.
  */
-export function buildXRayReport(cartridge: LoadedCartridge): XRayReport {
+export function buildXRayReport(cartridge: LoadedCartridge, locale: Locale = 'ru'): XRayReport {
   const { parsed } = cartridge;
+  const m = getMessages(locale);
   const rows: XRayChunkRow[] = parsed.chunks.map((chunk) => ({
     type: chunk.type,
     offset: chunk.offset,
     size: chunk.totalLength,
     crcHex: `0x${chunk.crc.toString(16).padStart(8, '0')}`,
     crcStatus: chunk.crcValid ? 'valid' : 'invalid',
-    description: CHUNK_DESCRIPTIONS[chunk.type] ?? 'Вспомогательный чанк PNG',
+    description: m.chunkDescriptions[chunk.type] ?? m.chunkDefaultDesc,
   }));
 
   if (parsed.tail.length > 0) {
@@ -95,7 +90,7 @@ export function buildXRayReport(cartridge: LoadedCartridge): XRayReport {
       size: parsed.tail.length,
       crcHex: '—',
       crcStatus: 'n/a',
-      description: CHUNK_DESCRIPTIONS['POLYGLOT_TAIL'],
+      description: m.chunkDescriptions['POLYGLOT_TAIL'] ?? m.chunkDefaultDesc,
     });
   }
 
@@ -145,34 +140,40 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 export interface XRayInspectorOptions {
   initiallyCollapsed?: boolean;
+  locale?: Locale;
   onCollapseChange?: (collapsed: boolean) => void;
 }
 
 /**
- * Сворачиваемая UI-панель X-Ray инспектора.
+ * Сворачиваемая UI-панель X-Ray инспектора с поддержкой динамической смены языка.
  */
 export class XRayInspector {
   private readonly root: HTMLElement;
+  private readonly titleEl: HTMLElement;
+  private readonly kickerEl: HTMLElement;
   private readonly bodyEl: HTMLElement;
   private readonly toggleBtn: HTMLButtonElement;
   private readonly onCollapseChange?: (collapsed: boolean) => void;
   private collapsed: boolean;
+  private locale: Locale;
   private currentCartridge: LoadedCartridge | null = null;
 
   constructor(container: HTMLElement, options?: XRayInspectorOptions) {
     this.collapsed = options?.initiallyCollapsed ?? false;
+    this.locale = options?.locale ?? 'ru';
     this.onCollapseChange = options?.onCollapseChange;
+
+    const m = getMessages(this.locale);
 
     this.root = el('aside', 'xray-panel');
     this.root.setAttribute('data-xray-panel', '');
-    this.root.setAttribute('aria-label', 'X-Ray инспектор картриджа');
+    this.root.setAttribute('aria-label', m.xrayAria);
 
     const header = el('div', 'xray-header');
     const titleWrap = el('div', 'xray-title-wrap');
-    titleWrap.append(
-      el('span', 'xray-kicker', 'X-RAY INSPECTOR'),
-      el('h2', 'xray-title', 'Структура байтов PNG'),
-    );
+    this.kickerEl = el('span', 'xray-kicker', m.xrayKicker);
+    this.titleEl = el('h2', 'xray-title', m.xrayTitle);
+    titleWrap.append(this.kickerEl, this.titleEl);
 
     this.toggleBtn = el('button', 'btn btn-ghost xray-toggle');
     this.toggleBtn.type = 'button';
@@ -191,6 +192,20 @@ export class XRayInspector {
     this.renderEmpty();
   }
 
+  setLocale(locale: Locale): void {
+    this.locale = locale;
+    const m = getMessages(this.locale);
+    this.root.setAttribute('aria-label', m.xrayAria);
+    this.kickerEl.textContent = m.xrayKicker;
+    this.titleEl.textContent = m.xrayTitle;
+    this.applyCollapsedState();
+    if (this.currentCartridge) {
+      this.renderCartridge(this.currentCartridge);
+    } else {
+      this.renderEmpty();
+    }
+  }
+
   isCollapsed(): boolean {
     return this.collapsed;
   }
@@ -203,21 +218,19 @@ export class XRayInspector {
 
   renderEmpty(): void {
     this.currentCartridge = null;
+    const m = getMessages(this.locale);
     const empty = el('div', 'xray-empty');
     empty.append(
-      el('p', 'xray-empty-title', 'Картридж ещё не выбран'),
-      el(
-        'p',
-        'xray-empty-text',
-        'Запустите картридж из галереи или перетащите любой .png — здесь появятся чанки, CRC32 и карта бюджета байтов.',
-      ),
+      el('p', 'xray-empty-title', m.xrayEmptyTitle),
+      el('p', 'xray-empty-text', m.xrayEmptyText),
     );
     this.bodyEl.replaceChildren(empty);
   }
 
   renderCartridge(cartridge: LoadedCartridge): XRayReport {
     this.currentCartridge = cartridge;
-    const report = buildXRayReport(cartridge);
+    const m = getMessages(this.locale);
+    const report = buildXRayReport(cartridge, this.locale);
     const fragment = document.createDocumentFragment();
 
     // 1. Статус полиглот-совместимости и кнопка скачивания
@@ -230,9 +243,7 @@ export class XRayInspector {
     const statusBadge = el(
       'div',
       'xray-status-label',
-      report.polyglotCompatible
-        ? '✓ Полиглот-совместимость проверена'
-        : '⚠ Обнаружены проблемы формата',
+      report.polyglotCompatible ? m.xrayStatusOk : m.xrayStatusWarn,
     );
     const fileLabel = el('div', 'xray-file-name', report.fileName);
     statusCard.append(statusBadge, fileLabel);
@@ -245,7 +256,7 @@ export class XRayInspector {
       statusCard.append(issueList);
     }
 
-    const downloadBtn = el('button', 'btn btn-secondary xray-download', 'Скачать .png');
+    const downloadBtn = el('button', 'btn btn-secondary xray-download', m.downloadPng);
     downloadBtn.type = 'button';
     downloadBtn.setAttribute('data-xray-download', '');
     downloadBtn.addEventListener('click', () => {
@@ -260,16 +271,18 @@ export class XRayInspector {
     const metaGrid = el('div', 'xray-meta-grid');
     metaGrid.append(
       this.createMetaChip(
-        'Кадр',
+        m.xrayMetaFrame,
         report.resolution ? `${report.resolution[0]}×${report.resolution[1]} RGB` : '—',
       ),
       this.createMetaChip('pnGm ID', report.gameIdHashHex ?? '—'),
       this.createMetaChip(
-        'Сейв (raw)',
-        report.budget.rawStateBytes !== null ? formatBytes(report.budget.rawStateBytes) : '—',
+        m.xrayMetaRawSave,
+        report.budget.rawStateBytes !== null
+          ? formatBytes(report.budget.rawStateBytes, this.locale)
+          : '—',
       ),
       this.createMetaChip(
-        'Сжатие',
+        m.xrayMetaCompression,
         report.compressedState === null ? '—' : report.compressedState ? 'deflate-raw' : 'raw',
       ),
     );
@@ -277,21 +290,21 @@ export class XRayInspector {
 
     // 3. Шкала бюджета: Пиксели / Сжатый сейв / Движок + доля от 550 КБ
     const budgetBox = el('section', 'xray-section');
-    budgetBox.append(el('h3', 'xray-section-title', 'Распределение бюджета байтов'));
+    budgetBox.append(el('h3', 'xray-section-title', m.xrayBudgetTitle));
 
     const stackBar = el('div', 'xray-stack-bar');
     stackBar.setAttribute('data-xray-budget-bar', '');
     const segPixels = el('div', 'xray-seg xray-seg-pixels');
     segPixels.style.width = `${Math.max(report.budget.pixelsPercent, 1)}%`;
-    segPixels.title = `Пиксели: ${formatBytes(report.budget.pixelsBytes)}`;
+    segPixels.title = `${m.xrayLegendPixels}: ${formatBytes(report.budget.pixelsBytes, this.locale)}`;
 
     const segState = el('div', 'xray-seg xray-seg-state');
     segState.style.width = `${Math.max(report.budget.statePercent, report.budget.stateBytes > 0 ? 1.5 : 0)}%`;
-    segState.title = `Сжатый сейв: ${formatBytes(report.budget.stateBytes)}`;
+    segState.title = `${m.xrayLegendState}: ${formatBytes(report.budget.stateBytes, this.locale)}`;
 
     const segEngine = el('div', 'xray-seg xray-seg-engine');
     segEngine.style.width = `${Math.max(report.budget.enginePercent, report.budget.engineBytes > 0 ? 1 : 0)}%`;
-    segEngine.title = `Движок: ${formatBytes(report.budget.engineBytes)}`;
+    segEngine.title = `${m.xrayLegendEngine}: ${formatBytes(report.budget.engineBytes, this.locale)}`;
 
     stackBar.append(segPixels, segState, segEngine);
     budgetBox.append(stackBar);
@@ -300,21 +313,21 @@ export class XRayInspector {
     legend.append(
       this.createLegendRow(
         'pixels',
-        'Пиксели скриншота',
+        m.xrayLegendPixels,
         formatPercent(report.budget.pixelsPercent),
-        formatBytes(report.budget.pixelsBytes),
+        formatBytes(report.budget.pixelsBytes, this.locale),
       ),
       this.createLegendRow(
         'state',
-        'Сжатый сейв (pnGm + b64)',
+        m.xrayLegendState,
         formatPercent(report.budget.statePercent),
-        formatBytes(report.budget.stateBytes),
+        formatBytes(report.budget.stateBytes, this.locale),
       ),
       this.createLegendRow(
         'engine',
-        'Движок + HTML-хвост',
+        m.xrayLegendEngine,
         formatPercent(report.budget.enginePercent),
-        formatBytes(report.budget.engineBytes),
+        formatBytes(report.budget.engineBytes, this.locale),
       ),
     );
     budgetBox.append(legend);
@@ -324,12 +337,16 @@ export class XRayInspector {
       el(
         'span',
         'xray-limit-text',
-        `Итого: ${formatBytes(report.budget.totalBytes)} / 550.00 КБ (${formatPercent(report.budget.limitPercent)})`,
+        m.xrayTotal(
+          formatBytes(report.budget.totalBytes, this.locale),
+          formatBytes(report.budget.maxBytes, this.locale),
+          formatPercent(report.budget.limitPercent),
+        ),
       ),
       el(
         'span',
         `xray-limit-badge ${report.budget.withinBudget ? 'is-ok' : 'is-over'}`,
-        report.budget.withinBudget ? 'В бюджете' : 'Превышен',
+        report.budget.withinBudget ? m.xrayWithinBudget : m.xrayOverBudget,
       ),
     );
     const limitTrack = el('div', 'xray-limit-track');
@@ -344,7 +361,7 @@ export class XRayInspector {
 
     // 4. Таблица чанков и секций
     const chunksBox = el('section', 'xray-section');
-    chunksBox.append(el('h3', 'xray-section-title', 'Секции и чанки файла'));
+    chunksBox.append(el('h3', 'xray-section-title', m.xrayChunksTitle));
 
     const tableWrap = el('div', 'xray-table-wrap');
     const table = el('table', 'xray-table');
@@ -352,7 +369,7 @@ export class XRayInspector {
 
     const thead = el('thead');
     const headRow = el('tr');
-    for (const col of ['Чанк', 'Смещение', 'Размер', 'CRC32']) {
+    for (const col of m.xrayCols) {
       headRow.append(el('th', undefined, col));
     }
     thead.append(headRow);
@@ -367,7 +384,7 @@ export class XRayInspector {
       typeTd.append(el('code', undefined, row.type));
 
       const offsetTd = el('td', 'mono', formatHexOffset(row.offset));
-      const sizeTd = el('td', 'mono', formatBytes(row.size));
+      const sizeTd = el('td', 'mono', formatBytes(row.size, this.locale));
 
       const crcTd = el('td', 'mono xray-crc-cell');
       const crcBadge = el(
@@ -415,9 +432,10 @@ export class XRayInspector {
   }
 
   private applyCollapsedState(): void {
+    const m = getMessages(this.locale);
     this.root.setAttribute('data-collapsed', String(this.collapsed));
     this.root.classList.toggle('is-collapsed', this.collapsed);
     this.toggleBtn.setAttribute('aria-expanded', String(!this.collapsed));
-    this.toggleBtn.textContent = this.collapsed ? 'Развернуть X-Ray' : 'Свернуть';
+    this.toggleBtn.textContent = this.collapsed ? m.xrayExpand : m.xrayCollapse;
   }
 }

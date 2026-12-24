@@ -1,4 +1,14 @@
 export {
+  LOCALE_STORAGE_KEY,
+  MESSAGES,
+  applyDocumentLocale,
+  detectInitialLocale,
+  getLocalizedGameSubtitle,
+  getMessages,
+  persistLocale,
+} from './i18n';
+export type { DetectLocaleOptions, I18nStrings, Locale, StageStateKey } from './i18n';
+export {
   CREATE_GAME_AI_PROMPT,
   CREATE_GAME_SKILL_URL,
   PLAYNEWGAME_REPO_URL,

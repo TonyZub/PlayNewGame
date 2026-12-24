@@ -108,6 +108,30 @@ body {
   gap: 10px;
 }
 
+.lang-toggle {
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  gap: 5px;
+  background: var(--bg-panel);
+  border-color: var(--border-strong);
+}
+
+.lang-opt {
+  color: var(--text-muted);
+  transition: color 120ms ease;
+}
+
+.lang-opt.is-active {
+  color: #fde68a;
+  font-weight: 800;
+}
+
+.lang-sep {
+  color: rgba(148, 163, 184, 0.35);
+}
+
 /* Buttons */
 .btn {
   display: inline-flex;

@@ -5,6 +5,7 @@
  * Источник требований: docs/SPEC.md §6.1–§6.3.
  */
 
+import { getLocalizedGameSubtitle, getMessages, type Locale } from './i18n';
 import { formatBytes } from './xray-inspector';
 
 export const LIVING_PHOTO_HOLD_MS = 150;
@@ -337,6 +338,7 @@ export class LivingPhotoTransition {
 export interface DropzoneOptions {
   dropTarget: HTMLElement;
   fileInput: HTMLInputElement;
+  getLocale?: () => Locale;
   onFileSelected: (bytes: Uint8Array, fileName: string) => void | Promise<void>;
   onError: (message: string) => void;
 }
@@ -351,7 +353,8 @@ export function attachDropzone(options: DropzoneOptions): () => void {
   const handleFile = async (file: File | undefined): Promise<void> => {
     if (!file) return;
     if (!file.name.toLowerCase().endsWith('.png') && file.type !== 'image/png') {
-      onError(`Ожидается .png-картридж, получен файл "${file.name}".`);
+      const m = getMessages(options.getLocale?.() ?? 'ru');
+      onError(m.errorExpectedPng(file.name));
       return;
     }
     try {
@@ -416,20 +419,22 @@ export interface GalleryRenderOptions {
   container: HTMLElement;
   cartridges: readonly GalleryCartridge[];
   activeFileName: string | null;
+  locale?: Locale;
   onLaunch: (item: GalleryCartridge) => void;
 }
 
 /**
- * Рендерит витрину-галерею доступных `.png`-картриджей с кнопками «Запустить» и «Скачать .png».
+ * Рендерит витрину-галерею доступных `.png`-картриджей с кнопками запуска и скачивания.
  */
 export function renderGallery(options: GalleryRenderOptions): void {
   const { container, cartridges, activeFileName, onLaunch } = options;
+  const locale: Locale = options.locale ?? 'ru';
+  const m = getMessages(locale);
 
   if (cartridges.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'gallery-empty';
-    empty.textContent =
-      'Готовые картриджи в showcase/ пока не найдены — перетащите любой .png-картридж в зону выше.';
+    empty.textContent = m.galleryEmpty;
     container.replaceChildren(empty);
     return;
   }
@@ -446,7 +451,7 @@ export function renderGallery(options: GalleryRenderOptions): void {
     const thumbBtn = document.createElement('button');
     thumbBtn.type = 'button';
     thumbBtn.className = 'gallery-thumb-btn';
-    thumbBtn.title = `Запустить ${item.title}`;
+    thumbBtn.title = m.galleryLaunchTitle(item.title);
     thumbBtn.addEventListener('click', () => onLaunch(item));
 
     const img = document.createElement('img');
@@ -459,7 +464,9 @@ export function renderGallery(options: GalleryRenderOptions): void {
     const badge = document.createElement('span');
     badge.className = 'gallery-badge';
     badge.textContent =
-      item.sizeBytes > 0 ? `${item.fileName} · ${formatBytes(item.sizeBytes)}` : item.fileName;
+      item.sizeBytes > 0
+        ? `${item.fileName} · ${formatBytes(item.sizeBytes, locale)}`
+        : item.fileName;
     thumbBtn.append(badge);
 
     const info = document.createElement('div');
@@ -471,7 +478,7 @@ export function renderGallery(options: GalleryRenderOptions): void {
 
     const subtitle = document.createElement('p');
     subtitle.className = 'gallery-subtitle';
-    subtitle.textContent = item.subtitle;
+    subtitle.textContent = getLocalizedGameSubtitle(item.id, locale, item.subtitle);
 
     const actions = document.createElement('div');
     actions.className = 'gallery-actions';
@@ -480,7 +487,7 @@ export function renderGallery(options: GalleryRenderOptions): void {
     launchBtn.type = 'button';
     launchBtn.className = 'btn btn-primary';
     launchBtn.setAttribute('data-gallery-launch', item.id);
-    launchBtn.textContent = 'Запустить';
+    launchBtn.textContent = m.galleryLaunch;
     launchBtn.addEventListener('click', () => onLaunch(item));
 
     const downloadLink = document.createElement('a');
@@ -488,8 +495,8 @@ export function renderGallery(options: GalleryRenderOptions): void {
     downloadLink.href = item.url;
     downloadLink.download = item.fileName;
     downloadLink.setAttribute('data-gallery-download', item.id);
-    downloadLink.textContent = 'Скачать .png';
-    downloadLink.title = 'Скачайте .png и переименуйте в .html для офлайн-запуска';
+    downloadLink.textContent = m.galleryDownload;
+    downloadLink.title = m.galleryDownloadTitle;
 
     actions.append(launchBtn, downloadLink);
     info.append(title, subtitle, actions);

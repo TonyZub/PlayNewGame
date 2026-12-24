@@ -110,6 +110,7 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
   }) => {
     const context = await browser.newContext({
       acceptDownloads: true,
+      locale: 'en-US',
       permissions: ['clipboard-read', 'clipboard-write'],
       viewport: { width: 1440, height: 960 },
     });
@@ -162,6 +163,12 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       expect(faviconRes.headers()['content-type'] ?? '').toContain('image/svg+xml');
       expect(await faviconRes.text()).toContain('<svg');
 
+      // 0b. Проверяем автоопределение локали EN на en-US и переключатель #lang-toggle
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+      const langToggle = page.locator('#lang-toggle');
+      await expect(langToggle).toBeVisible();
+      await expect(langToggle).toHaveAttribute('data-locale', 'en');
+
       // 1. В галерее присутствуют все 6 витринных картриджей с загруженными PNG-превью 960×540
       for (const id of [
         'lamplight-pursuit',
@@ -173,11 +180,15 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       ]) {
         await expect(page.locator(`[data-gallery-card="${id}"]`)).toBeVisible();
       }
-      await expect(page.locator('[data-gallery-card="chroma-snake"]')).toContainText('внешним ИИ');
-      await expect(page.locator('[data-gallery-card="vesper-ward"]')).toContainText(
-        '3D коридорный FPS',
+      await expect(page.locator('[data-gallery-card="chroma-snake"]')).toContainText(
+        /external AI|внешним ИИ/i,
       );
-      await expect(page.locator('[data-gallery-card="vesper-ward"]')).toContainText('внешним ИИ');
+      await expect(page.locator('[data-gallery-card="vesper-ward"]')).toContainText(
+        /3D corridor FPS|3D коридорный FPS/i,
+      );
+      await expect(page.locator('[data-gallery-card="vesper-ward"]')).toContainText(
+        /external AI|внешним ИИ/i,
+      );
 
       const thumbWidths = await page
         .locator('.gallery-thumb')
@@ -214,7 +225,7 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       ).toEqual({ w: 960, h: 540 });
 
       await expect(page.locator('[data-xray-status="ok"]')).toContainText(
-        'Полиглот-совместимость проверена',
+        /Polyglot compatibility verified|Полиглот-совместимость проверена/,
       );
       await expect(page.locator('[data-xray-status="ok"]')).toContainText('chroma-snake.png');
       await expect(page.locator('[data-xray-budget-bar]')).toBeVisible();
@@ -251,9 +262,10 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
         }
       });
 
-      // 4. Проверяем блок «Создай свою игру с ИИ» и кнопку #copy-ai-prompt
+      // 4. Проверяем блок AI Cartridge Builder и кнопку #copy-ai-prompt (на EN)
       const aiSection = page.locator('[data-ai-prompt-section]');
       await expect(aiSection).toBeVisible();
+      await expect(aiSection).toContainText('Create Your Own Game with AI');
       await expect(page.locator('[data-ai-prompt-text]')).toContainText(
         'docs/architecture/create-game-skill.md',
       );
@@ -267,7 +279,7 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       await expect(copyPromptBtn).toBeVisible();
       await copyPromptBtn.click();
       await expect(copyPromptBtn).toHaveAttribute('data-copied', 'true');
-      await expect(copyPromptBtn).toContainText('Скопировано!');
+      await expect(copyPromptBtn).toContainText(/Copied!|Скопировано!/);
 
       const clipboardText = await page.evaluate(() => navigator.clipboard.readText());
       expect(clipboardText).toContain('https://github.com/TonyZub/PlayNewGame');
@@ -287,6 +299,19 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
         await page.screenshot({ path: shotPath, fullPage: true });
       }
 
+      // 4b. Переключаем язык EN -> RU через #lang-toggle (без остановки sandbox iframe) и проверяем localStorage
+      await langToggle.click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
+      await expect(langToggle).toHaveAttribute('data-locale', 'ru');
+      await expect(page.locator('[data-xray-status="ok"]')).toContainText(
+        'Полиглот-совместимость проверена',
+      );
+      await expect(page.locator('[data-gallery-card="vesper-ward"]')).toContainText(
+        '3D коридорный FPS',
+      );
+      await expect(aiSection).toContainText('Создай свою игру с ИИ');
+      expect(await page.evaluate(() => localStorage.getItem('playnewgame:locale'))).toBe('ru');
+
       // 5. Проверяем скачивание .png из X-Ray и сворачивание панели
       const [download] = await Promise.all([
         page.waitForEvent('download'),
@@ -300,6 +325,15 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       await expect(xrayPanel).toHaveAttribute('data-collapsed', 'true');
       await page.locator('[data-xray-toggle]').click();
       await expect(xrayPanel).toHaveAttribute('data-collapsed', 'false');
+
+      // 6. Проверяем сохранение выбранного языка в localStorage после перезагрузки и обратное переключение RU -> EN
+      await page.reload({ waitUntil: 'networkidle' });
+      await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
+      await expect(langToggle).toHaveAttribute('data-locale', 'ru');
+      await langToggle.click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+      await expect(langToggle).toHaveAttribute('data-locale', 'en');
+      expect(await page.evaluate(() => localStorage.getItem('playnewgame:locale'))).toBe('en');
 
       expect(consoleErrors).toEqual([]);
       expect(pageErrors).toEqual([]);

@@ -88,6 +88,31 @@ npx playwright install chromium   # один раз: нужен для build:car
 
 ---
 
+## Create Your Own Cartridge with AI
+
+Вы можете создать собственную автономную `.png`-игру прямо в **ChatGPT, Claude или Gemini** — достаточно скопировать базовый промпт ниже, добавить описание или картинку-референс игры и воспользоваться полным гайд-скиллом [`docs/architecture/create-game-skill.md`](docs/architecture/create-game-skill.md).
+
+1. **Скопируйте промпт** ниже (или нажмите **«Скопировать промпт»** в [веб-плеере](https://tonyzub.github.io/PlayNewGame/)).
+2. **Вставьте в ChatGPT / Claude / Gemini** вместе с идеей или эскизом желаемой игры.
+3. **Соберите и проверьте картридж** (`npm run build:cartridge -- <my-game>` + `npm run validate`) и перетащите получившийся `.png` в плеер.
+
+```text
+Read the PlayNewGame cartridge creation skill and SDK contract from this repository:
+- Repo: https://github.com/TonyZub/PlayNewGame
+- Skill guide: https://github.com/TonyZub/PlayNewGame/blob/main/docs/architecture/create-game-skill.md
+
+Build a new PlayNewGame .png polyglot cartridge in games/<my-game>/ implementing CartridgeGame from @playnewgame/cartridge-core:
+- Zero external runtime dependencies, zero network calls, zero raster/audio asset files (strict TypeScript + native WebGL2 + Web Audio API, procedural visuals & audio).
+- Strict fixed-timestep determinism (dt = 1/60, mulberry32 + BitWriter/BitReader, no Math.random/Date.now in simulation) with byte-identical serializeState -> deserializeState -> serializeState round-trip (<= 8 KB raw state).
+- Include meta.tutorial, meta.touchControls ('platformer' | 'dpad' | 'orbit'), getStatusOverlay(), and an iconic 960x540 start frame (final .png <= 550 KB).
+- Verify with: npm run typecheck, npm test, npm run build:cartridge -- <my-game>, npm run validate -- dist/cartridges/<my-game>.png.
+
+My game idea (replace with your description or attach a reference image):
+<describe genre, core loop, visual palette, and controls here>
+```
+
+---
+
 ## Как создать свой картридж (гайд для разработчиков)
 
 1. **Создайте пакет в `games/<your-game>/`:**

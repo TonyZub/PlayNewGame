@@ -5,6 +5,7 @@
  */
 
 import './styles.css';
+import { createAiPromptSection } from './ai-prompt';
 import {
   LivingPhotoTransition,
   attachDropzone,
@@ -164,7 +165,10 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
   galleryGrid.setAttribute('data-gallery-grid', '');
   gallerySection.append(galleryHeader, galleryGrid);
 
-  stageCol.append(stageFrame, toolbar, gallerySection);
+  // Карточка «Создай свою игру с ИИ»
+  const aiPromptSection = createAiPromptSection();
+
+  stageCol.append(stageFrame, toolbar, gallerySection, aiPromptSection.element);
 
   // Колонка X-Ray инспектора
   const xrayCol = createEl('div', 'xray-column');
@@ -322,6 +326,7 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
       window.removeEventListener('drop', onWindowDrop);
       transition.cancel();
       sandboxHost.destroy();
+      aiPromptSection.destroy();
     },
   };
 }

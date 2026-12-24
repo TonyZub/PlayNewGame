@@ -1,4 +1,12 @@
 export {
+  CREATE_GAME_AI_PROMPT,
+  CREATE_GAME_SKILL_URL,
+  PLAYNEWGAME_REPO_URL,
+  copyTextToClipboard,
+  createAiPromptSection,
+} from './ai-prompt';
+export type { AiPromptSectionHandle, AiPromptSectionOptions } from './ai-prompt';
+export {
   LIVING_PHOTO_HOLD_MS,
   LIVING_PHOTO_SCAN_MS,
   LIVING_PHOTO_TOTAL_MS,

@@ -104,6 +104,7 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
   }) => {
     const context = await browser.newContext({
       acceptDownloads: true,
+      permissions: ['clipboard-read', 'clipboard-write'],
       viewport: { width: 1440, height: 960 },
     });
     const page = await context.newPage();
@@ -198,13 +199,35 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
         }
       });
 
+      // 4. Проверяем блок «Создай свою игру с ИИ» и кнопку #copy-ai-prompt
+      const aiSection = page.locator('[data-ai-prompt-section]');
+      await expect(aiSection).toBeVisible();
+      await expect(page.locator('[data-ai-prompt-text]')).toContainText(
+        'docs/architecture/create-game-skill.md',
+      );
+      const skillLink = page.locator('[data-ai-skill-link]');
+      await expect(skillLink).toHaveAttribute(
+        'href',
+        'https://github.com/TonyZub/PlayNewGame/blob/main/docs/architecture/create-game-skill.md',
+      );
+
+      const copyPromptBtn = page.locator('#copy-ai-prompt');
+      await expect(copyPromptBtn).toBeVisible();
+      await copyPromptBtn.click();
+      await expect(copyPromptBtn).toHaveAttribute('data-copied', 'true');
+      await expect(copyPromptBtn).toContainText('Скопировано!');
+
+      const clipboardText = await page.evaluate(() => navigator.clipboard.readText());
+      expect(clipboardText).toContain('https://github.com/TonyZub/PlayNewGame');
+      expect(clipboardText).toContain('docs/architecture/create-game-skill.md');
+
       const shotPath = process.env['WEB_PLAYER_SHOT_PATH'];
       if (shotPath) {
         fs.mkdirSync(path.dirname(shotPath), { recursive: true });
         await page.screenshot({ path: shotPath, fullPage: true });
       }
 
-      // 4. Проверяем скачивание .png из X-Ray и сворачивание панели
+      // 5. Проверяем скачивание .png из X-Ray и сворачивание панели
       const [download] = await Promise.all([
         page.waitForEvent('download'),
         page.locator('[data-xray-download]').click(),

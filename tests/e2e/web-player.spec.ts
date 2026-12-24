@@ -117,15 +117,29 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
 
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
+    const httpErrors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') consoleErrors.push(msg.text());
     });
     page.on('pageerror', (err) => {
       pageErrors.push(err.message);
     });
+    page.on('response', (res) => {
+      if (res.status() >= 400) {
+        httpErrors.push(`${res.status()} ${res.url()}`);
+      }
+    });
 
     try {
       await page.goto(baseUrl, { waitUntil: 'networkidle' });
+
+      // 0. Проверяем фавикон и theme-color без 404 в собранной статике
+      await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', './favicon.svg');
+      await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#0b0f17');
+      const faviconRes = await page.request.get(`${baseUrl}/favicon.svg`);
+      expect(faviconRes.status()).toBe(200);
+      expect(faviconRes.headers()['content-type'] ?? '').toContain('image/svg+xml');
+      expect(await faviconRes.text()).toContain('<svg');
 
       // 1. В галерее присутствуют все 6 витринных картриджей с загруженными PNG-превью 960×540
       for (const id of [
@@ -268,6 +282,7 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
 
       expect(consoleErrors).toEqual([]);
       expect(pageErrors).toEqual([]);
+      expect(httpErrors).toEqual([]);
     } finally {
       await context.close();
     }

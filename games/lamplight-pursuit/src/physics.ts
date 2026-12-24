@@ -112,8 +112,9 @@ export function stepHero(
   const jumpReleased = !jumpHeld && hero.jumpHeldPrev;
   hero.jumpHeldPrev = jumpHeld;
 
+  // На сенсорном экране тап/драг по канвасу наводит фонарь, а фокус включается кнопкой Focus (ShiftLeft)
   const focusHeld =
-    (input.pointerButtons & 1) !== 0 ||
+    (!input.isTouch && (input.pointerButtons & 1) !== 0) ||
     input.keysDown.has('ShiftLeft') ||
     input.keysDown.has('ShiftRight');
   hero.lanternFocused = focusHeld && hero.oil > 0.02;

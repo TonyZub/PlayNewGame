@@ -17,6 +17,7 @@ function makeInput(
   pointerX = 0.5,
   pointerY = 0.5,
   pointerButtons = 0,
+  isTouch = false,
 ): InputSnapshot {
   return {
     keysDown: new Set(keys),
@@ -24,6 +25,7 @@ function makeInput(
     pointerY,
     pointerButtons,
     wheelDelta: 0,
+    isTouch,
   };
 }
 
@@ -57,6 +59,7 @@ describe('Lamplight Pursuit — showcase, physics, AI, and deterministic seriali
 
     expect(game.meta.id).toBe('lamplight-pursuit');
     expect(game.meta.resolution).toEqual([960, 540]);
+    expect(game.meta.touchControls).toBe('platformer');
     expect(game.meta.controlsHint).toContain('R: Restart');
     expect(game.meta.controlsHint).toContain('F9');
     expect(game.meta.tutorial).toBeTruthy();
@@ -555,6 +558,41 @@ describe('Lamplight Pursuit — showcase, physics, AI, and deterministic seriali
     state.stalkers[0].mode = 0;
     stepStalkers(state, graph, FIXED_DT, audio);
     expect(state.outcome).toBe(OUTCOME_CAUGHT);
+  });
+
+  it('supports platformer touch controls (ArrowLeft/Right/Space/ShiftLeft) alongside touch-drag lantern aim', () => {
+    const audio = createNoopAudio();
+    const state = createWorldState();
+    state.hero.x = 455;
+    state.hero.y = 1124 - 21;
+    state.hero.vx = 0;
+    state.hero.vy = 0;
+    state.hero.onGround = true;
+    state.hero.oil = 0.9;
+    state.camera.x = 160;
+    state.camera.y = 825;
+
+    // 1. Тап/драг по канвасу на сенсорном экране (isTouch: true, pointerButtons: 1) вместе с ArrowRight:
+    // герой бежит вправо, фонарь наводится вверх-вправо, но фокус НЕ включается случайно без ShiftLeft
+    const angleBefore = state.hero.lanternAngle;
+    for (let i = 0; i < 6; i++) {
+      stepHero(state, FIXED_DT, makeInput(['ArrowRight'], 0.8, 0.15, 1, true), audio);
+    }
+    expect(state.hero.vx).toBeGreaterThan(150);
+    expect(state.hero.lanternAngle).not.toBe(angleBefore);
+    expect(state.hero.lanternAngle).toBeLessThan(-0.15);
+    expect(state.hero.lanternFocused).toBe(false);
+
+    // 2. Удержание виртуальной кнопки Focus (ShiftLeft) + Jump (Space) одновременно с наведением тачем
+    stepHero(
+      state,
+      FIXED_DT,
+      makeInput(['ArrowLeft', 'Space', 'ShiftLeft'], 0.2, 0.25, 1, true),
+      audio,
+    );
+    expect(state.hero.vy).toBeLessThan(-400);
+    expect(state.hero.lanternFocused).toBe(true);
+    expect(Math.abs(state.hero.lanternAngle)).toBeGreaterThan(1.5);
   });
 
   it('exports valid debug overlay geometry for nav2d graph and active stalker routes', () => {

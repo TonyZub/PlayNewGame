@@ -66,6 +66,7 @@ export function createGame(options?: LamplightGameOptions): CartridgeGame {
       'Aim your lantern with the mouse (hold LMB/Shift to focus) to repel shadow stalkers and burn barricades — collect oil flasks to keep the flame alive.',
       'Press R to restart anytime, or F9 to save this exact moment as a new playable .png.',
     ].join('\n'),
+    touchControls: 'platformer',
   };
 
   const state: WorldState = createWorldState(DEFAULT_LAYOUT_SEED);

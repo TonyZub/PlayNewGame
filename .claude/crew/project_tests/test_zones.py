@@ -10,6 +10,7 @@ LP = "games/lamplight-pursuit"
 SC = "games/solar-cantilever"
 JS = "games/jade-serpent"
 HD = "games/horizon-drift"
+VW = "games/vesper-ward"
 
 
 class ZonesTest(unittest.TestCase):
@@ -59,6 +60,9 @@ class ZonesTest(unittest.TestCase):
             f"{HD}/src/physics.ts": "solar",
             f"{HD}/src/terrain.ts": "solar",
             f"{HD}/package.json": "solar",
+            f"{VW}/src/index.ts": "solar",
+            f"{VW}/src/render.ts": "solar",
+            f"{VW}/package.json": "solar",
             "packages/web-player/src/dropzone.ts": "player",
             "tests/e2e/polyglot.spec.ts": "player",
             ".github/workflows/pages.yml": "player",
@@ -90,7 +94,8 @@ class ZonesTest(unittest.TestCase):
     def test_nested_build_dirs_denied_by_rules(self):
         # always_denied_dirs — от корня; на любой глубине ловит project_rules.py
         for role, rel in (("lamplight", f"{LP}/dist/index.html"), ("lamplight", f"{JS}/dist/index.html"),
-                          ("solar", f"{HD}/dist/index.html"), ("core", "packages/cartridge-core/node_modules/x.js"),
+                          ("solar", f"{HD}/dist/index.html"), ("solar", f"{VW}/dist/index.html"),
+                          ("core", "packages/cartridge-core/node_modules/x.js"),
                           ("player", "packages/web-player/dist/assets/app.js")):
             with self.subTest(rel=rel):
                 payload = {"toolCall": {"id": "1", "name": "write_file",
@@ -149,6 +154,9 @@ class ForbiddenPackagesTest(unittest.TestCase):
         self.assertIsNotNone(reason)
         reason = self.agy("solar", "write_file", {"Path": f"{HD}/package.json",
                                                   "Content": '{"dependencies": {"cannon-es": "^0.20"}}'})
+        self.assertIsNotNone(reason)
+        reason = self.agy("solar", "write_file", {"Path": f"{VW}/package.json",
+                                                  "Content": '{"dependencies": {"three": "^0.170"}}'})
         self.assertIsNotNone(reason)
 
     def test_package_json_write_allowed(self):

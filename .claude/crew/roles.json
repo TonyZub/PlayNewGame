@@ -146,7 +146,8 @@
     "solar": {
       "zones": [
         "games/solar-cantilever",
-        "games/horizon-drift"
+        "games/horizon-drift",
+        "games/vesper-ward"
       ],
       "mcp": [],
       "prompt": [

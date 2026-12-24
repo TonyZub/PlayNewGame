@@ -23,7 +23,7 @@ const MIME_TYPES: Record<string, string> = {
 interface MobileCartridgeSpec {
   id: string;
   filePath: string;
-  profile: 'platformer' | 'orbit';
+  profile: 'platformer' | 'orbit' | 'dpad' | 'custom';
   expectedKeys: readonly string[];
 }
 
@@ -39,6 +39,18 @@ const MOBILE_CARTRIDGES: readonly MobileCartridgeSpec[] = [
     filePath: path.resolve(REPO_ROOT, 'showcase/solar-cantilever.png'),
     profile: 'orbit',
     expectedKeys: ['KeyQ', 'KeyE', 'KeyC', 'Space'],
+  },
+  {
+    id: 'jade-serpent',
+    filePath: path.resolve(REPO_ROOT, 'showcase/jade-serpent.png'),
+    profile: 'custom',
+    expectedKeys: [],
+  },
+  {
+    id: 'horizon-drift',
+    filePath: path.resolve(REPO_ROOT, 'showcase/horizon-drift.png'),
+    profile: 'dpad',
+    expectedKeys: ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'],
   },
 ];
 
@@ -159,7 +171,6 @@ test.describe('Mobile & Tablet Touch E2E gate', () => {
       });
 
       try {
-        // 1. Проверка переключателя #png-touch-toggle (выключение Touch UI до старта)
         await page.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
         await page.waitForSelector('html[data-png-ready="1"]', { timeout: 10_000 });
         await expect(page.locator('html')).toHaveAttribute('data-png-touch', '1');
@@ -167,40 +178,51 @@ test.describe('Mobile & Tablet Touch E2E gate', () => {
 
         const menu = page.locator('#png-menu[role="dialog"]');
         const playBtn = page.locator('#png-play[data-png-play]');
-        const toggleBtn = page.locator('#png-touch-toggle[data-png-touch-toggle]');
-        const touchControls = page.locator(
-          `#png-touch-controls[data-png-touch-profile="${spec.profile}"]`,
-        );
-
         await expect(menu).toBeVisible();
-        await expect(touchControls).toBeHidden();
-        await expect(toggleBtn).toBeVisible();
-        await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
-        await expect(toggleBtn).toHaveText('Touch UI: On');
 
-        await toggleBtn.tap();
-        await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
-        await expect(toggleBtn).toHaveText('Touch UI: Off');
+        if (spec.profile === 'custom') {
+          // Для custom-профиля (Jade Serpent) встроенный DOM-оверлей не создаётся — касания идут напрямую на <canvas>
+          await expect(page.locator('#png-touch-toggle')).toHaveCount(0);
+          await expect(page.locator('#png-touch-controls')).toHaveCount(0);
+          await playBtn.tap();
+          await expect(menu).toBeHidden();
+          await expect(page.locator('html')).toHaveAttribute('data-png-paused', '0');
+        } else {
+          // 1. Проверка переключателя #png-touch-toggle (выключение Touch UI до старта)
+          const toggleBtn = page.locator('#png-touch-toggle[data-png-touch-toggle]');
+          const touchControls = page.locator(
+            `#png-touch-controls[data-png-touch-profile="${spec.profile}"]`,
+          );
 
-        await playBtn.tap();
-        await expect(menu).toBeHidden();
-        await expect(page.locator('html')).toHaveAttribute('data-png-paused', '0');
-        await expect(touchControls).toBeHidden();
+          await expect(touchControls).toBeHidden();
+          await expect(toggleBtn).toBeVisible();
+          await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
+          await expect(toggleBtn).toHaveText('Touch UI: On');
 
-        // 2. Перезагрузка с Touch UI: On → тап по #png-play → автоматическое появление #png-touch-controls
-        await page.reload({ waitUntil: 'load' });
-        await page.waitForSelector('html[data-png-ready="1"]', { timeout: 10_000 });
-        await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
+          await toggleBtn.tap();
+          await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
+          await expect(toggleBtn).toHaveText('Touch UI: Off');
 
-        await playBtn.tap();
-        await expect(menu).toBeHidden();
-        await expect(page.locator('html')).toHaveAttribute('data-png-paused', '0');
-        await expect(touchControls).toBeVisible();
+          await playBtn.tap();
+          await expect(menu).toBeHidden();
+          await expect(page.locator('html')).toHaveAttribute('data-png-paused', '0');
+          await expect(touchControls).toBeHidden();
 
-        for (const code of spec.expectedKeys) {
-          const btn = touchControls.locator(`[data-png-key="${code}"]`);
-          await expect(btn).toBeVisible();
-          await btn.tap();
+          // 2. Перезагрузка с Touch UI: On → тап по #png-play → автоматическое появление #png-touch-controls
+          await page.reload({ waitUntil: 'load' });
+          await page.waitForSelector('html[data-png-ready="1"]', { timeout: 10_000 });
+          await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
+
+          await playBtn.tap();
+          await expect(menu).toBeHidden();
+          await expect(page.locator('html')).toHaveAttribute('data-png-paused', '0');
+          await expect(touchControls).toBeVisible();
+
+          for (const code of spec.expectedKeys) {
+            const btn = touchControls.locator(`[data-png-key="${code}"]`);
+            await expect(btn).toBeVisible();
+            await btn.tap();
+          }
         }
 
         // Тап по самому канвасу (прицеливание/орбита без ошибок)
@@ -284,8 +306,9 @@ test.describe('Mobile & Tablet Touch E2E gate', () => {
         `Горизонтальное переполнение web-player на ${testInfo.project.name}: ${overflow.scrollWidth} > ${overflow.innerWidth}`,
       ).toBeLessThanOrEqual(overflow.innerWidth + 1);
 
-      await expect(page.locator('[data-gallery-card="lamplight-pursuit"]')).toBeVisible();
-      await expect(page.locator('[data-gallery-card="solar-cantilever"]')).toBeVisible();
+      for (const id of ['lamplight-pursuit', 'solar-cantilever', 'jade-serpent', 'horizon-drift']) {
+        await expect(page.locator(`[data-gallery-card="${id}"]`)).toBeVisible();
+      }
 
       await page.locator('[data-gallery-launch="lamplight-pursuit"]').tap();
       await expect(page.locator('[data-player-stage]')).toHaveAttribute(

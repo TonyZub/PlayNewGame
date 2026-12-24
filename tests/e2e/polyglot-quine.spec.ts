@@ -10,10 +10,14 @@ const DEFAULT_TEST_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'dist/cartridges/tes
 const SHOWCASE_CARTRIDGE_PATHS = [
   path.resolve(REPO_ROOT, 'showcase/lamplight-pursuit.png'),
   path.resolve(REPO_ROOT, 'showcase/solar-cantilever.png'),
+  path.resolve(REPO_ROOT, 'showcase/jade-serpent.png'),
+  path.resolve(REPO_ROOT, 'showcase/horizon-drift.png'),
 ];
 const SHOWCASE_BUDGET_BYTES: Record<string, number> = {
   'lamplight-pursuit.png': 350 * 1024,
   'solar-cantilever.png': 400 * 1024,
+  'jade-serpent.png': 320 * 1024,
+  'horizon-drift.png': 380 * 1024,
 };
 const MAX_CARTRIDGE_BYTES = 550 * 1024;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

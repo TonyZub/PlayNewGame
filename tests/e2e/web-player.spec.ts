@@ -9,6 +9,8 @@ const REPO_ROOT = process.cwd();
 const PLAYER_DIST_DIR = path.resolve(REPO_ROOT, 'packages/web-player/dist');
 const LAMPLIGHT_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/lamplight-pursuit.png');
 const SOLAR_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/solar-cantilever.png');
+const JADE_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/jade-serpent.png');
+const HORIZON_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/horizon-drift.png');
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -72,14 +74,14 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
   let baseUrl = '';
 
   test.beforeAll(async () => {
-    expect(
-      fs.existsSync(LAMPLIGHT_CARTRIDGE_PATH),
-      `Витринный картридж не найден: ${LAMPLIGHT_CARTRIDGE_PATH}`,
-    ).toBe(true);
-    expect(
-      fs.existsSync(SOLAR_CARTRIDGE_PATH),
-      `Витринный картридж не найден: ${SOLAR_CARTRIDGE_PATH}`,
-    ).toBe(true);
+    for (const filePath of [
+      LAMPLIGHT_CARTRIDGE_PATH,
+      SOLAR_CARTRIDGE_PATH,
+      JADE_CARTRIDGE_PATH,
+      HORIZON_CARTRIDGE_PATH,
+    ]) {
+      expect(fs.existsSync(filePath), `Витринный картридж не найден: ${filePath}`).toBe(true);
+    }
 
     const manifestPath = path.join(PLAYER_DIST_DIR, 'cartridges', 'manifest.json');
     if (!fs.existsSync(path.join(PLAYER_DIST_DIR, 'index.html')) || !fs.existsSync(manifestPath)) {
@@ -121,19 +123,18 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
     try {
       await page.goto(baseUrl, { waitUntil: 'networkidle' });
 
-      // 1. В галерее присутствуют оба витринных картриджа с загруженными PNG-превью 960×540
-      const lamplightCard = page.locator('[data-gallery-card="lamplight-pursuit"]');
-      const solarCard = page.locator('[data-gallery-card="solar-cantilever"]');
-      await expect(lamplightCard).toBeVisible();
-      await expect(solarCard).toBeVisible();
+      // 1. В галерее присутствуют все 4 витринных картриджа с загруженными PNG-превью 960×540
+      for (const id of ['lamplight-pursuit', 'solar-cantilever', 'jade-serpent', 'horizon-drift']) {
+        await expect(page.locator(`[data-gallery-card="${id}"]`)).toBeVisible();
+      }
 
       const thumbWidths = await page
         .locator('.gallery-thumb')
         .evaluateAll((imgs) => imgs.map((img) => (img as HTMLImageElement).naturalWidth));
-      expect(thumbWidths).toEqual([960, 960]);
+      expect(thumbWidths).toEqual([960, 960, 960, 960]);
 
-      // 2. Запускаем Lamplight Pursuit из галереи → «оживающая фотография» → sandbox iframe + X-Ray
-      await page.locator('[data-gallery-launch="lamplight-pursuit"]').click();
+      // 2. Запускаем Jade Serpent из галереи → «оживающая фотография» → sandbox iframe + X-Ray
+      await page.locator('[data-gallery-launch="jade-serpent"]').click();
 
       const stage = page.locator('[data-player-stage]');
       await expect(stage).toHaveAttribute('data-stage-state', 'live', { timeout: 10_000 });
@@ -164,16 +165,16 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       await expect(page.locator('[data-xray-status="ok"]')).toContainText(
         'Полиглот-совместимость проверена',
       );
-      await expect(page.locator('[data-xray-status="ok"]')).toContainText('lamplight-pursuit.png');
+      await expect(page.locator('[data-xray-status="ok"]')).toContainText('jade-serpent.png');
       await expect(page.locator('[data-xray-budget-bar]')).toBeVisible();
 
-      const lamplightChunks = await page
+      const jadeChunks = await page
         .locator('[data-chunk-type]')
         .evaluateAll((els) => els.map((el) => el.getAttribute('data-chunk-type')));
-      expect(lamplightChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
+      expect(jadeChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
 
-      // 3. Загружаем Solar Cantilever через выбор файла (как Drag & Drop с диска)
-      await page.locator('[data-file-input]').setInputFiles(SOLAR_CARTRIDGE_PATH);
+      // 3. Загружаем Horizon Drift через выбор файла (как Drag & Drop с диска)
+      await page.locator('[data-file-input]').setInputFiles(HORIZON_CARTRIDGE_PATH);
       await expect(stage).toHaveAttribute('data-stage-state', 'live', { timeout: 10_000 });
       await expect(frame.locator('html')).toHaveAttribute('data-png-ready', '1', {
         timeout: 10_000,
@@ -183,12 +184,12 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       await frame.locator('#png-play[data-png-play]').click();
       await expect(frame.locator('#png-menu')).toBeHidden();
       await expect(frame.locator('html')).toHaveAttribute('data-png-paused', '0');
-      await expect(page.locator('[data-xray-status="ok"]')).toContainText('solar-cantilever.png');
+      await expect(page.locator('[data-xray-status="ok"]')).toContainText('horizon-drift.png');
 
-      const solarChunks = await page
+      const horizonChunks = await page
         .locator('[data-chunk-type]')
         .evaluateAll((els) => els.map((el) => el.getAttribute('data-chunk-type')));
-      expect(solarChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
+      expect(horizonChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
 
       // Даём 3D-сцене отрисовать несколько кадров перед снимком витрины
       await frame.locator('#png-canvas').evaluate(async () => {
@@ -223,6 +224,14 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
 
       const shotPath = process.env['WEB_PLAYER_SHOT_PATH'];
       if (shotPath) {
+        await stage.scrollIntoViewIfNeeded();
+        await frame.locator('#png-canvas').evaluate(async () => {
+          for (let i = 0; i < 4; i += 1) {
+            await new Promise<void>((r) => {
+              requestAnimationFrame(() => r());
+            });
+          }
+        });
         fs.mkdirSync(path.dirname(shotPath), { recursive: true });
         await page.screenshot({ path: shotPath, fullPage: true });
       }
@@ -232,7 +241,7 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
         page.waitForEvent('download'),
         page.locator('[data-xray-download]').click(),
       ]);
-      expect(download.suggestedFilename()).toBe('solar-cantilever.png');
+      expect(download.suggestedFilename()).toBe('horizon-drift.png');
 
       const xrayPanel = page.locator('[data-xray-panel]');
       await expect(xrayPanel).toHaveAttribute('data-collapsed', 'false');

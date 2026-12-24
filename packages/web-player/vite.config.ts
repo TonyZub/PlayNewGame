@@ -18,6 +18,8 @@ interface CartridgeCatalogEntry {
   sizeBytes: number;
 }
 
+const SHOWCASE_ORDER = ['lamplight-pursuit', 'solar-cantilever', 'jade-serpent', 'horizon-drift'];
+
 const KNOWN_TITLES: Record<string, { title: string; subtitle: string }> = {
   'lamplight-pursuit': {
     title: 'Lamplight Pursuit',
@@ -25,7 +27,15 @@ const KNOWN_TITLES: Record<string, { title: string; subtitle: string }> = {
   },
   'solar-cantilever': {
     title: 'Solar Cantilever',
-    subtitle: '3D физическая диорама · баланс консоли и инерция',
+    subtitle: '3D физическая диорама · баланс консоли и 5 уровней',
+  },
+  'jade-serpent': {
+    title: 'Jade Serpent',
+    subtitle: '2D храмовый шутер по сплайну · 12 храмов, комбо и спецшары',
+  },
+  'horizon-drift': {
+    title: 'Horizon Drift',
+    subtitle: '3D закатная пустыня · багги, дрифт, трамплины и нитро',
   },
   test: {
     title: 'Bouncing Square',
@@ -49,7 +59,16 @@ function scanCartridgeFiles(): Array<CartridgeCatalogEntry & { absPath: string }
     const entries = fs
       .readdirSync(dir, { withFileTypes: true })
       .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.png'))
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .sort((a, b) => {
+        const idA = a.name.slice(0, -4);
+        const idB = b.name.slice(0, -4);
+        const rankA = SHOWCASE_ORDER.indexOf(idA);
+        const rankB = SHOWCASE_ORDER.indexOf(idB);
+        if (rankA !== -1 || rankB !== -1) {
+          return (rankA === -1 ? 999 : rankA) - (rankB === -1 ? 999 : rankB);
+        }
+        return a.name.localeCompare(b.name);
+      });
 
     for (const entry of entries) {
       if (found.has(entry.name)) continue;

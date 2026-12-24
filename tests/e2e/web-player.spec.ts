@@ -12,6 +12,7 @@ const SOLAR_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/solar-cantilever.
 const JADE_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/jade-serpent.png');
 const HORIZON_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/horizon-drift.png');
 const CHROMA_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/chroma-snake.png');
+const VESPER_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/vesper-ward.png');
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -81,6 +82,7 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       JADE_CARTRIDGE_PATH,
       HORIZON_CARTRIDGE_PATH,
       CHROMA_CARTRIDGE_PATH,
+      VESPER_CARTRIDGE_PATH,
     ]) {
       expect(fs.existsSync(filePath), `Витринный картридж не найден: ${filePath}`).toBe(true);
     }
@@ -125,25 +127,30 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
     try {
       await page.goto(baseUrl, { waitUntil: 'networkidle' });
 
-      // 1. В галерее присутствуют все 5 витринных картриджей с загруженными PNG-превью 960×540
+      // 1. В галерее присутствуют все 6 витринных картриджей с загруженными PNG-превью 960×540
       for (const id of [
         'lamplight-pursuit',
         'solar-cantilever',
         'jade-serpent',
         'horizon-drift',
         'chroma-snake',
+        'vesper-ward',
       ]) {
         await expect(page.locator(`[data-gallery-card="${id}"]`)).toBeVisible();
       }
       await expect(page.locator('[data-gallery-card="chroma-snake"]')).toContainText('внешним ИИ');
+      await expect(page.locator('[data-gallery-card="vesper-ward"]')).toContainText(
+        '3D коридорный FPS',
+      );
+      await expect(page.locator('[data-gallery-card="vesper-ward"]')).toContainText('внешним ИИ');
 
       const thumbWidths = await page
         .locator('.gallery-thumb')
         .evaluateAll((imgs) => imgs.map((img) => (img as HTMLImageElement).naturalWidth));
-      expect(thumbWidths).toEqual([960, 960, 960, 960, 960]);
+      expect(thumbWidths).toEqual([960, 960, 960, 960, 960, 960]);
 
-      // 2. Запускаем Horizon Drift из галереи → «оживающая фотография» → sandbox iframe + X-Ray
-      await page.locator('[data-gallery-launch="horizon-drift"]').click();
+      // 2. Запускаем Chroma Snake из галереи → «оживающая фотография» → sandbox iframe + X-Ray
+      await page.locator('[data-gallery-launch="chroma-snake"]').click();
 
       const stage = page.locator('[data-player-stage]');
       await expect(stage).toHaveAttribute('data-stage-state', 'live', { timeout: 10_000 });
@@ -174,16 +181,16 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       await expect(page.locator('[data-xray-status="ok"]')).toContainText(
         'Полиглот-совместимость проверена',
       );
-      await expect(page.locator('[data-xray-status="ok"]')).toContainText('horizon-drift.png');
+      await expect(page.locator('[data-xray-status="ok"]')).toContainText('chroma-snake.png');
       await expect(page.locator('[data-xray-budget-bar]')).toBeVisible();
 
-      const horizonChunks = await page
+      const chromaChunks = await page
         .locator('[data-chunk-type]')
         .evaluateAll((els) => els.map((el) => el.getAttribute('data-chunk-type')));
-      expect(horizonChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
+      expect(chromaChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
 
-      // 3. Загружаем Chroma Snake через выбор файла (как Drag & Drop с диска)
-      await page.locator('[data-file-input]').setInputFiles(CHROMA_CARTRIDGE_PATH);
+      // 3. Загружаем Vesper Ward через выбор файла (как Drag & Drop с диска)
+      await page.locator('[data-file-input]').setInputFiles(VESPER_CARTRIDGE_PATH);
       await expect(stage).toHaveAttribute('data-stage-state', 'live', { timeout: 10_000 });
       await expect(frame.locator('html')).toHaveAttribute('data-png-ready', '1', {
         timeout: 10_000,
@@ -193,12 +200,12 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       await frame.locator('#png-play[data-png-play]').click();
       await expect(frame.locator('#png-menu')).toBeHidden();
       await expect(frame.locator('html')).toHaveAttribute('data-png-paused', '0');
-      await expect(page.locator('[data-xray-status="ok"]')).toContainText('chroma-snake.png');
+      await expect(page.locator('[data-xray-status="ok"]')).toContainText('vesper-ward.png');
 
-      const chromaChunks = await page
+      const vesperChunks = await page
         .locator('[data-chunk-type]')
         .evaluateAll((els) => els.map((el) => el.getAttribute('data-chunk-type')));
-      expect(chromaChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
+      expect(vesperChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
 
       // Даём 3D-сцене отрисовать несколько кадров перед снимком витрины
       await frame.locator('#png-canvas').evaluate(async () => {
@@ -250,7 +257,7 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
         page.waitForEvent('download'),
         page.locator('[data-xray-download]').click(),
       ]);
-      expect(download.suggestedFilename()).toBe('chroma-snake.png');
+      expect(download.suggestedFilename()).toBe('vesper-ward.png');
 
       const xrayPanel = page.locator('[data-xray-panel]');
       await expect(xrayPanel).toHaveAttribute('data-collapsed', 'false');

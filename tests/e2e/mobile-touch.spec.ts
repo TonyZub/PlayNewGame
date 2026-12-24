@@ -58,6 +58,12 @@ const MOBILE_CARTRIDGES: readonly MobileCartridgeSpec[] = [
     profile: 'custom',
     expectedKeys: [],
   },
+  {
+    id: 'vesper-ward',
+    filePath: path.resolve(REPO_ROOT, 'showcase/vesper-ward.png'),
+    profile: 'dpad',
+    expectedKeys: ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'],
+  },
 ];
 
 function runNpmScript(args: string[]): { status: number | null; output: string } {
@@ -318,6 +324,7 @@ test.describe('Mobile & Tablet Touch E2E gate', () => {
         'jade-serpent',
         'horizon-drift',
         'chroma-snake',
+        'vesper-ward',
       ]) {
         await expect(page.locator(`[data-gallery-card="${id}"]`)).toBeVisible();
       }

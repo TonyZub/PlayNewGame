@@ -24,6 +24,7 @@ const SHOWCASE_ORDER = [
   'jade-serpent',
   'horizon-drift',
   'chroma-snake',
+  'vesper-ward',
 ];
 
 const KNOWN_TITLES: Record<string, { title: string; subtitle: string }> = {
@@ -46,6 +47,10 @@ const KNOWN_TITLES: Record<string, { title: string; subtitle: string }> = {
   'chroma-snake': {
     title: 'Chroma Snake',
     subtitle: '2D цветная змейка · собрана внешним ИИ по скиллу PlayNewGame',
+  },
+  'vesper-ward': {
+    title: 'Vesper Ward',
+    subtitle: '3D коридорный FPS · 3 сектора, собран внешним ИИ по скиллу PlayNewGame',
   },
   test: {
     title: 'Bouncing Square',

@@ -14,6 +14,8 @@ import {
   PNG_SNAP_BUTTON_ID,
   PNG_STATE_ELEMENT_ID,
   PNG_STATUS_ELEMENT_ID,
+  PNG_TOUCH_CONTROLS_ID,
+  PNG_TOUCH_TOGGLE_ID,
   base64ToBytes,
   bootCartridge,
   buildPolyglotCartridge,
@@ -29,6 +31,7 @@ import {
   type CartridgeGame,
   type CartridgeStatusOverlay,
   type InputSnapshot,
+  type TouchControlProfile,
 } from '@playnewgame/cartridge-core';
 
 const ascii = (s: string): Uint8Array => Uint8Array.from(s, (ch) => ch.charCodeAt(0));
@@ -308,6 +311,7 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
     document.body.replaceChildren();
     delete document.documentElement.dataset.pngReady;
     delete document.documentElement.dataset.pngPaused;
+    delete document.documentElement.dataset.pngTouch;
   });
 
   function createMiniGame(): {
@@ -723,5 +727,274 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
     expect(restartCalls).toBe(2);
     expect(level).toBe(3);
     expect(handle2.statusEl.hidden).toBe(true);
+  });
+
+  function makePointerEvt(
+    type: string,
+    opts: {
+      pointerId: number;
+      pointerType?: string;
+      clientX?: number;
+      clientY?: number;
+      buttons?: number;
+    },
+  ): Event {
+    const evt = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      clientX: opts.clientX ?? 0,
+      clientY: opts.clientY ?? 0,
+      buttons: opts.buttons ?? 0,
+    });
+    Object.defineProperty(evt, 'pointerId', { value: opts.pointerId });
+    Object.defineProperty(evt, 'pointerType', { value: opts.pointerType ?? 'touch' });
+    return evt;
+  }
+
+  function createProfileGame(
+    profile: TouchControlProfile,
+    getOverlay?: () => CartridgeStatusOverlay | null,
+  ): CartridgeGame {
+    return {
+      meta: {
+        id: `touch-${profile}`,
+        title: `Touch ${profile}`,
+        version: 1,
+        resolution: [960, 540],
+        controlsHint: 'Controls',
+        touchControls: profile,
+      },
+      init() {},
+      loadDefaultState() {},
+      step() {},
+      render() {},
+      serializeState() {
+        return new Uint8Array([1]);
+      },
+      deserializeState() {},
+      getStatusOverlay: getOverlay,
+    };
+  }
+
+  it('auto-detects touch devices, hides touch UI on desktop by default, and toggles via #png-touch-toggle', async () => {
+    const origMaxTouch = Object.getOwnPropertyDescriptor(navigator, 'maxTouchPoints');
+    const origMatchMedia = window.matchMedia;
+    const setTouchEnv = (isTouch: boolean): void => {
+      Object.defineProperty(navigator, 'maxTouchPoints', {
+        configurable: true,
+        value: isTouch ? 5 : 0,
+      });
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: (query: string) => ({
+          matches: isTouch && query.includes('coarse'),
+          media: query,
+        }),
+      });
+    };
+
+    try {
+      // 1. Десктоп: Touch UI выключен по умолчанию, но есть переключатель #png-touch-toggle в меню
+      setTouchEnv(false);
+      const desktopHandle = await bootCartridge(createProfileGame('platformer'), {
+        captureRgb: () => makeRgb(16, 12, 1),
+        onSnapDownload: () => {},
+      });
+      cleanup = () => desktopHandle.destroy();
+
+      expect(desktopHandle.input.isTouch).toBe(false);
+      expect(document.documentElement.dataset.pngTouch).toBe('0');
+      expect(document.getElementById(PNG_TOUCH_TOGGLE_ID)).toBe(desktopHandle.touchToggleButton);
+      expect(document.getElementById(PNG_TOUCH_CONTROLS_ID)).toBe(desktopHandle.touchControlsEl);
+      expect(desktopHandle.touchToggleButton?.textContent).toBe('Touch UI: Off');
+      expect(desktopHandle.touchToggleButton?.getAttribute('aria-pressed')).toBe('false');
+      expect(desktopHandle.touchControlsEl?.hidden).toBe(true);
+
+      // После старта на десктопе #png-touch-controls остаётся скрытым
+      desktopHandle.playButton.click();
+      expect(desktopHandle.touchControlsEl?.hidden).toBe(true);
+
+      // Принудительное включение через #png-touch-toggle показывает оверлей
+      desktopHandle.touchToggleButton?.click();
+      expect(desktopHandle.isTouchUiEnabled()).toBe(true);
+      expect(desktopHandle.touchToggleButton?.textContent).toBe('Touch UI: On');
+      expect(desktopHandle.touchControlsEl?.hidden).toBe(false);
+
+      // Выключение скрывает обратно
+      desktopHandle.touchToggleButton?.click();
+      expect(desktopHandle.isTouchUiEnabled()).toBe(false);
+      expect(desktopHandle.touchControlsEl?.hidden).toBe(true);
+
+      // Авто-включение при первом касании pointerType='touch' на устройстве с maxTouchPoints=0
+      desktopHandle.destroy();
+      const autoEnableHandle = await bootCartridge(createProfileGame('orbit'), {
+        autoStart: true,
+        captureRgb: () => makeRgb(16, 12, 1),
+        onSnapDownload: () => {},
+      });
+      cleanup = () => autoEnableHandle.destroy();
+      expect(autoEnableHandle.touchControlsEl?.hidden).toBe(true);
+      autoEnableHandle.canvas.dispatchEvent(
+        makePointerEvt('pointerdown', {
+          pointerId: 10,
+          pointerType: 'touch',
+          clientX: 50,
+          clientY: 50,
+        }),
+      );
+      expect(autoEnableHandle.input.isTouch).toBe(true);
+      expect(autoEnableHandle.isTouchUiEnabled()).toBe(true);
+      expect(autoEnableHandle.touchControlsEl?.hidden).toBe(false);
+      autoEnableHandle.destroy();
+
+      // 2. Сенсорное устройство: скрыто на #png-menu, появляется после #png-play, скрывается на #png-status
+      setTouchEnv(true);
+      let statusOverlay: CartridgeStatusOverlay | null = null;
+      const touchHandle = await bootCartridge(
+        createProfileGame('platformer', () => statusOverlay),
+        {
+          captureRgb: () => makeRgb(16, 12, 2),
+          onSnapDownload: () => {},
+        },
+      );
+      cleanup = () => touchHandle.destroy();
+
+      expect(touchHandle.input.isTouch).toBe(true);
+      expect(document.documentElement.dataset.pngTouch).toBe('1');
+      expect(touchHandle.touchToggleButton?.textContent).toBe('Touch UI: On');
+      expect(touchHandle.touchControlsEl?.hidden).toBe(true); // пока открыто #png-menu
+
+      touchHandle.playButton.click();
+      expect(touchHandle.touchControlsEl?.hidden).toBe(false);
+
+      // При Game Over оверлей скрывается
+      statusOverlay = { title: 'Caught in the Dark' };
+      touchHandle.stepOnce();
+      expect(touchHandle.statusEl.hidden).toBe(false);
+      expect(touchHandle.touchControlsEl?.hidden).toBe(true);
+
+      // При рестарте оверлей возвращается
+      statusOverlay = null;
+      touchHandle.restartButton.click();
+      expect(touchHandle.statusEl.hidden).toBe(true);
+      expect(touchHandle.touchControlsEl?.hidden).toBe(false);
+    } finally {
+      if (origMaxTouch) {
+        Object.defineProperty(navigator, 'maxTouchPoints', origMaxTouch);
+      } else {
+        Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 0 });
+      }
+      Object.defineProperty(window, 'matchMedia', { configurable: true, value: origMatchMedia });
+    }
+  });
+
+  it('builds all touch profiles (platformer/dpad/orbit/none/custom) and isolates multitouch buttons from canvas pointer', async () => {
+    const expectedKeys: Record<'platformer' | 'dpad' | 'orbit', string[]> = {
+      platformer: ['ArrowLeft', 'ArrowRight', 'ShiftLeft', 'Space'],
+      dpad: ['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'Space'],
+      orbit: ['KeyQ', 'KeyE', 'KeyC', 'Space'],
+    };
+
+    for (const profile of ['platformer', 'dpad', 'orbit'] as const) {
+      const h = await bootCartridge(createProfileGame(profile), {
+        autoStart: true,
+        captureRgb: () => makeRgb(16, 12, 3),
+        onSnapDownload: () => {},
+      });
+      const keys = Array.from(h.touchControlsEl?.querySelectorAll('[data-png-key]') ?? [], (el) =>
+        el.getAttribute('data-png-key'),
+      );
+      expect(keys).toEqual(expectedKeys[profile]);
+      expect(document.getElementById('png-runtime-style')?.textContent).toContain(
+        'touch-action:none',
+      );
+      h.destroy();
+    }
+
+    for (const profile of ['none', 'custom'] as const) {
+      const h = await bootCartridge(createProfileGame(profile), {
+        autoStart: true,
+        captureRgb: () => makeRgb(16, 12, 3),
+        onSnapDownload: () => {},
+      });
+      expect(h.touchControlsEl).toBeNull();
+      expect(h.touchToggleButton).toBeNull();
+      expect(document.getElementById(PNG_TOUCH_CONTROLS_ID)).toBeNull();
+      expect(document.getElementById('png-runtime-style')?.textContent).toContain(
+        'touch-action:none',
+      );
+      h.destroy();
+    }
+
+    // Проверка одновременного мультитача: кнопка ArrowRight (id=1) + Jump (id=2) + прицеливание на canvas (id=3)
+    const h = await bootCartridge(createProfileGame('platformer'), {
+      autoStart: true,
+      captureRgb: () => makeRgb(16, 12, 4),
+      onSnapDownload: () => {},
+    });
+    cleanup = () => h.destroy();
+    h.setTouchUiEnabled(true);
+
+    h.canvas.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        width: 200,
+        height: 100,
+        right: 200,
+        bottom: 100,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const rightBtn = h.touchControlsEl?.querySelector('[data-png-key="ArrowRight"]');
+    const jumpBtn = h.touchControlsEl?.querySelector('[data-png-key="Space"]');
+    expect(rightBtn).not.toBeNull();
+    expect(jumpBtn).not.toBeNull();
+
+    // 1. Палец #1 зажимает ArrowRight -> pointerX/Y не сдвигаются
+    rightBtn?.dispatchEvent(
+      makePointerEvt('pointerdown', { pointerId: 1, clientX: 10, clientY: 90 }),
+    );
+    expect(h.input.keysDown.has('ArrowRight')).toBe(true);
+    expect(h.input.pointerX).toBe(0.5);
+    expect(h.input.pointerY).toBe(0.5);
+
+    // 2. Палец #2 одновременно зажимает Space (Jump)
+    jumpBtn?.dispatchEvent(
+      makePointerEvt('pointerdown', { pointerId: 2, clientX: 190, clientY: 90 }),
+    );
+    expect(h.input.keysDown.has('ArrowRight')).toBe(true);
+    expect(h.input.keysDown.has('Space')).toBe(true);
+
+    // 3. Палец #3 касается и двигается по canvas -> обновляет pointerX/Y и pointerButtons=1
+    h.canvas.dispatchEvent(
+      makePointerEvt('pointerdown', { pointerId: 3, clientX: 150, clientY: 25, buttons: 0 }),
+    );
+    expect(h.input.pointerX).toBeCloseTo(0.75, 5);
+    expect(h.input.pointerY).toBeCloseTo(0.25, 5);
+    expect(h.input.pointerButtons).toBe(1);
+
+    // Смещение пальца #1 на кнопке ArrowRight НЕ сбивает прицеливание пальца #3
+    window.dispatchEvent(makePointerEvt('pointermove', { pointerId: 1, clientX: 12, clientY: 92 }));
+    expect(h.input.pointerX).toBeCloseTo(0.75, 5);
+    expect(h.input.pointerY).toBeCloseTo(0.25, 5);
+
+    // 4. Отпускаем палец #1 -> снимается только ArrowRight; Space и canvas-указатель #3 живы
+    rightBtn?.dispatchEvent(makePointerEvt('pointerup', { pointerId: 1 }));
+    expect(h.input.keysDown.has('ArrowRight')).toBe(false);
+    expect(h.input.keysDown.has('Space')).toBe(true);
+    expect(h.input.pointerButtons).toBe(1);
+
+    // 5. pointercancel на пальце #2 -> снимает Space
+    jumpBtn?.dispatchEvent(makePointerEvt('pointercancel', { pointerId: 2 }));
+    expect(h.input.keysDown.has('Space')).toBe(false);
+
+    // 6. Отпускаем палец #3 на canvas -> pointerButtons=0
+    window.dispatchEvent(
+      makePointerEvt('pointerup', { pointerId: 3, clientX: 150, clientY: 25, buttons: 0 }),
+    );
+    expect(h.input.pointerButtons).toBe(0);
   });
 });

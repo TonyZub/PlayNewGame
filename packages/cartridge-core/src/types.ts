@@ -1,4 +1,14 @@
 /**
+ * Профиль встроенного адаптивного Touch-UI в рантайме картриджа.
+ * - `'none'` (по умолчанию): сенсорный оверлей не создаётся.
+ * - `'platformer'`: слева `◀`/`▶` (`ArrowLeft`/`ArrowRight`), справа `Jump` (`Space`) и `Focus` (`ShiftLeft`), канвас — прицеливание.
+ * - `'dpad'`: слева крестовина (`ArrowUp`/`ArrowDown`/`ArrowLeft`/`ArrowRight`), справа `Action` (`Space`).
+ * - `'orbit'`: снизу по углам `L Stop` (`KeyQ`), `R Stop` (`KeyE`), `Reset Cam` (`KeyC`), `Drop` (`Space`), канвас — орбита/перетаскивание.
+ * - `'custom'`: игра реализует собственные touch-контролы; рантайм обеспечивает `touch-action: none` и проброс pointer/touch.
+ */
+export type TouchControlProfile = 'none' | 'platformer' | 'dpad' | 'orbit' | 'custom';
+
+/**
  * Метаданные игры-картриджа (docs/SPEC.md §3.5).
  */
 export interface CartridgeMeta {
@@ -14,6 +24,8 @@ export interface CartridgeMeta {
   controlsHint: string;
   /** Краткое описание цели и управления на английском (строки через `\n`). */
   tutorial?: string;
+  /** Профиль встроенного сенсорного управления (по умолчанию `'none'`). */
+  touchControls?: TouchControlProfile;
 }
 
 /**
@@ -42,6 +54,8 @@ export interface InputSnapshot {
   pointerButtons: number;
   /** Накопленная дельта колеса мыши за шаг симуляции. */
   wheelDelta: number;
+  /** Признак сенсорного устройства (auto-detect или первое касание `pointerType === 'touch'`). */
+  isTouch?: boolean;
 }
 
 /**

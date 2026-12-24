@@ -1,9 +1,10 @@
 /**
  * Автономный рантайм внутри PNG/HTML-картриджа: очистка DOM от мусорных байт PNG,
  * загрузка состояния из #png-state, стартовое меню-туториал на паузе (#png-menu / #png-play),
+ * адаптивный мультитач Touch-UI (#png-touch-controls / #png-touch-toggle),
  * баннер Game Over / Victory (#png-status / #png-restart + KeyR), цикл fixed-timestep (1/60),
  * сбор InputSnapshot и Quine-пересохранение (Snap / F9).
- * Источник требований: docs/SPEC.md §3.3, §3.5 и docs/tasks/14-runtime-menu-restart.md.
+ * Источник требований: docs/SPEC.md §3.3, §3.5 и docs/tasks/14, 19, 26.
  */
 
 import { PNGM_FLAG_QUICKSAVE, decodePnGmPayload, rgbaToRgb } from './png-codec';
@@ -14,7 +15,12 @@ import {
   buildPolyglotCartridge,
   type HtmlParser,
 } from './polyglot';
-import type { CartridgeGame, CartridgeStatusOverlay, InputSnapshot } from './types';
+import type {
+  CartridgeGame,
+  CartridgeStatusOverlay,
+  InputSnapshot,
+  TouchControlProfile,
+} from './types';
 
 export const FIXED_DT = 1 / 60;
 const MAX_FRAME_DT = 0.1;
@@ -25,6 +31,8 @@ export const PNG_MENU_ELEMENT_ID = 'png-menu';
 export const PNG_PLAY_BUTTON_ID = 'png-play';
 export const PNG_STATUS_ELEMENT_ID = 'png-status';
 export const PNG_RESTART_BUTTON_ID = 'png-restart';
+export const PNG_TOUCH_CONTROLS_ID = 'png-touch-controls';
+export const PNG_TOUCH_TOGGLE_ID = 'png-touch-toggle';
 
 export interface BootCartridgeOptions {
   /** Сразу запускать симуляцию без стартового меню-паузы (по умолчанию false в картридже). */
@@ -46,14 +54,20 @@ export interface CartridgeRuntimeHandle {
   readonly playButton: HTMLButtonElement;
   readonly statusEl: HTMLDivElement;
   readonly restartButton: HTMLButtonElement;
+  readonly touchControlsEl: HTMLDivElement | null;
+  readonly touchToggleButton: HTMLButtonElement | null;
   readonly input: InputSnapshot;
   /** Возвращает true, пока открыто стартовое меню и симуляция на паузе. */
   isPaused(): boolean;
+  /** Возвращает true, если встроенный Touch-UI включён (авто или через переключатель). */
+  isTouchUiEnabled(): boolean;
+  /** Принудительно включает или выключает встроенный Touch-UI (для профилей platformer/dpad/orbit). */
+  setTouchUiEnabled(enabled: boolean): void;
   /** Закрывает стартовое меню и запускает симуляцию. */
   resume(): void;
   /** Сбрасывает игру (`onRestart` или `loadDefaultState`), скрывает оверлеи и продолжает симуляцию. */
   restart(): void;
-  /** Выполняет действие статус-баннера (`onStatusAction` → `onRestart` → `loadDefaultState`). */
+  /** Выполняет действие статус-баннера (`onStatusAction` -> `onRestart` -> `loadDefaultState`). */
   triggerStatusAction(): void;
   /** Делает один фиксированный шаг симуляции вручную (удобно для тестов). */
   stepOnce(): void;
@@ -137,17 +151,40 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
 
+function detectTouchDevice(): boolean {
+  const coarse =
+    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  const maxTouch =
+    typeof navigator !== 'undefined' && typeof navigator.maxTouchPoints === 'number'
+      ? navigator.maxTouchPoints
+      : 0;
+  return coarse || maxTouch > 0;
+}
+
+const RUNTIME_STYLE_ID = 'png-runtime-style';
+const RUNTIME_LOCK_RULE =
+  'html,body,#png-canvas,#png-touch-controls button{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}';
 const OVERLAY_BACKDROP_CSS =
-  'position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:rgba(7,10,16,0.52);backdrop-filter:blur(3px);font-family:system-ui,-apple-system,sans-serif;color:#f3f5f8';
+  'position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box;background:rgba(7,10,16,0.52);backdrop-filter:blur(3px);font-family:system-ui,-apple-system,sans-serif;color:#f3f5f8';
 const CARD_CSS =
-  'max-width:460px;width:100%;padding:22px 24px;border-radius:12px;border:1px solid rgba(255,255,255,0.18);background:rgba(13,17,25,0.9);box-shadow:0 18px 48px rgba(0,0,0,0.55);text-align:left;box-sizing:border-box';
+  'max-width:460px;width:100%;max-height:calc(100vh - 24px);overflow-y:auto;padding:18px 22px;border-radius:12px;border:1px solid rgba(255,255,255,0.18);background:rgba(13,17,25,0.9);box-shadow:0 18px 48px rgba(0,0,0,0.55);text-align:left;box-sizing:border-box';
 const PRIMARY_BTN_CSS =
   'display:inline-flex;align-items:center;justify-content:center;padding:10px 22px;border:none;border-radius:8px;background:#f59e0b;color:#11161f;font:700 14px/1.2 system-ui,-apple-system,sans-serif;cursor:pointer';
+const SECONDARY_BTN_CSS =
+  'display:inline-flex;align-items:center;justify-content:center;padding:9px 14px;border:1px solid rgba(255,255,255,0.24);border-radius:8px;background:rgba(255,255,255,0.08);color:#e2e8f0;font:600 12px/1.2 system-ui,-apple-system,sans-serif;cursor:pointer';
+const TOUCH_BTN_BG = 'rgba(12,16,24,0.64)';
+const TOUCH_BTN_ACTIVE_BG = 'rgba(245,158,11,0.82)';
+const TOUCH_BTN_CSS = `min-width:54px;min-height:54px;padding:0 12px;border-radius:14px;border:1px solid rgba(255,255,255,0.3);background:${TOUCH_BTN_BG};color:#f4f6f8;font:700 14px/1 system-ui,-apple-system,sans-serif;backdrop-filter:blur(4px);pointer-events:auto;display:inline-flex;align-items:center;justify-content:center;cursor:pointer`;
 
 function createStartMenu(
   game: CartridgeGame,
   isSavedState: boolean,
-): { menuEl: HTMLDivElement; playButton: HTMLButtonElement } {
+  hasTouchToggle: boolean,
+): {
+  menuEl: HTMLDivElement;
+  playButton: HTMLButtonElement;
+  touchToggleButton: HTMLButtonElement | null;
+} {
   const menuEl = document.createElement('div');
   menuEl.id = PNG_MENU_ELEMENT_ID;
   menuEl.setAttribute('role', 'dialog');
@@ -159,7 +196,7 @@ function createStartMenu(
 
   const header = document.createElement('div');
   header.style.cssText =
-    'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px';
+    'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px';
 
   const title = document.createElement('h2');
   title.textContent = game.meta.title;
@@ -177,7 +214,7 @@ function createStartMenu(
   card.appendChild(header);
 
   const body = document.createElement('div');
-  body.style.cssText = 'margin:0 0 14px;font-size:13px;line-height:1.5;color:#d6dce6';
+  body.style.cssText = 'margin:0 0 12px;font-size:13px;line-height:1.48;color:#d6dce6';
   const lines = (game.meta.tutorial?.trim() || game.meta.controlsHint)
     .split('\n')
     .map((l) => l.trim())
@@ -193,8 +230,12 @@ function createStartMenu(
   const hotkeys = document.createElement('div');
   hotkeys.textContent = 'R - Restart  |  F9 - Snap .png';
   hotkeys.style.cssText =
-    'margin:0 0 16px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);font:500 12px/1.3 system-ui,-apple-system,sans-serif;color:#9aa6b8';
+    'margin:0 0 14px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);font:500 12px/1.3 system-ui,-apple-system,sans-serif;color:#9aa6b8';
   card.appendChild(hotkeys);
+
+  const actions = document.createElement('div');
+  actions.style.cssText =
+    'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap';
 
   const playButton = document.createElement('button');
   playButton.id = PNG_PLAY_BUTTON_ID;
@@ -202,10 +243,21 @@ function createStartMenu(
   playButton.setAttribute('data-png-play', '');
   playButton.textContent = isSavedState ? 'Resume' : 'Play';
   playButton.style.cssText = PRIMARY_BTN_CSS;
-  card.appendChild(playButton);
+  actions.appendChild(playButton);
 
+  let touchToggleButton: HTMLButtonElement | null = null;
+  if (hasTouchToggle) {
+    touchToggleButton = document.createElement('button');
+    touchToggleButton.id = PNG_TOUCH_TOGGLE_ID;
+    touchToggleButton.type = 'button';
+    touchToggleButton.setAttribute('data-png-touch-toggle', '');
+    touchToggleButton.style.cssText = SECONDARY_BTN_CSS;
+    actions.appendChild(touchToggleButton);
+  }
+
+  card.appendChild(actions);
   menuEl.appendChild(card);
-  return { menuEl, playButton };
+  return { menuEl, playButton, touchToggleButton };
 }
 
 function createStatusBanner(): {
@@ -246,10 +298,118 @@ function createStatusBanner(): {
   return { statusEl, titleEl, subtitleEl, restartButton };
 }
 
+// Кортеж кнопки: [keyCode, label, ariaLabel, side(0=left|1=right), gridArea?, extraCss?]
+type TouchBtnTuple = readonly [string, string, string, 0 | 1, string?, string?];
+type BuiltInTouchProfile = 'platformer' | 'dpad' | 'orbit';
+
+function isBuiltInTouchProfile(profile: TouchControlProfile): profile is BuiltInTouchProfile {
+  return profile === 'platformer' || profile === 'dpad' || profile === 'orbit';
+}
+
+const TOUCH_PROFILES: Record<
+  BuiltInTouchProfile,
+  readonly [string, string, readonly TouchBtnTuple[]]
+> = {
+  platformer: [
+    'display:flex;gap:10px;pointer-events:none',
+    'display:flex;gap:10px;pointer-events:none',
+    [
+      ['ArrowLeft', '\u25c0', 'Move left', 0, '', 'font-size:20px;min-width:60px;min-height:60px'],
+      [
+        'ArrowRight',
+        '\u25b6',
+        'Move right',
+        0,
+        '',
+        'font-size:20px;min-width:60px;min-height:60px',
+      ],
+      ['ShiftLeft', 'Focus', 'Focus lantern', 1, '', 'min-width:64px;min-height:60px'],
+      ['Space', 'Jump', 'Jump', 1, '', 'min-width:68px;min-height:60px'],
+    ],
+  ],
+  dpad: [
+    'display:grid;grid-template-columns:repeat(3,54px);grid-template-rows:repeat(2,54px);gap:6px;pointer-events:none',
+    'display:flex;align-items:flex-end;pointer-events:none',
+    [
+      ['ArrowUp', '\u25b2', 'Up', 0, '1 / 2', 'font-size:18px;padding:0'],
+      ['ArrowLeft', '\u25c0', 'Left', 0, '2 / 1', 'font-size:18px;padding:0'],
+      ['ArrowDown', '\u25bc', 'Down', 0, '2 / 2', 'font-size:18px;padding:0'],
+      ['ArrowRight', '\u25b6', 'Right', 0, '2 / 3', 'font-size:18px;padding:0'],
+      ['Space', 'Action', 'Action', 1, '', 'min-width:74px;min-height:64px'],
+    ],
+  ],
+  orbit: [
+    'display:flex;gap:8px;pointer-events:none',
+    'display:flex;gap:8px;pointer-events:none',
+    [
+      [
+        'KeyQ',
+        'L Stop',
+        'Toggle left stopper',
+        0,
+        '',
+        'min-width:64px;min-height:48px;font-size:13px',
+      ],
+      [
+        'KeyE',
+        'R Stop',
+        'Toggle right stopper',
+        0,
+        '',
+        'min-width:64px;min-height:48px;font-size:13px',
+      ],
+      ['KeyC', 'Reset Cam', 'Reset camera', 1, '', 'min-width:78px;min-height:48px;font-size:12px'],
+      [
+        'Space',
+        'Drop',
+        'Drop counterweight',
+        1,
+        '',
+        'min-width:64px;min-height:48px;font-size:13px',
+      ],
+    ],
+  ],
+};
+
+function createTouchControls(profile: BuiltInTouchProfile): {
+  container: HTMLDivElement;
+  buttons: Array<{ el: HTMLButtonElement; code: string }>;
+} {
+  const container = document.createElement('div');
+  container.id = PNG_TOUCH_CONTROLS_ID;
+  container.setAttribute('data-png-touch-profile', profile);
+  container.hidden = true;
+  container.style.cssText =
+    'position:fixed;left:0;right:0;bottom:0;z-index:15;display:none;justify-content:space-between;align-items:flex-end;gap:12px;padding:0 max(14px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));pointer-events:none;box-sizing:border-box';
+
+  const [leftCss, rightCss, specs] = TOUCH_PROFILES[profile];
+  const leftGroup = document.createElement('div');
+  const rightGroup = document.createElement('div');
+  leftGroup.style.cssText = leftCss;
+  rightGroup.style.cssText = rightCss;
+  const buttons: Array<{ el: HTMLButtonElement; code: string }> = [];
+
+  for (const [code, label, ariaLabel, side, gridArea, extraCss] of specs) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = label;
+    btn.setAttribute('aria-label', ariaLabel);
+    btn.setAttribute('data-png-key', code);
+    btn.style.cssText = TOUCH_BTN_CSS + (extraCss ? ';' + extraCss : '');
+    if (gridArea) btn.style.gridArea = gridArea;
+    (side === 0 ? leftGroup : rightGroup).appendChild(btn);
+    buttons.push({ el: btn, code });
+  }
+
+  container.appendChild(leftGroup);
+  container.appendChild(rightGroup);
+  return { container, buttons };
+}
+
 /**
  * Точка входа картриджа: очищает DOM от бинарного текста PNG, инициализирует канвас и игру,
  * восстанавливает состояние из `#png-state`, показывает стартовое меню на паузе (если `!autoStart`),
- * запускает цикл fixed-timestep (1/60), единый баннер статуса (`getStatusOverlay`) и `Snap`/`F9`.
+ * запускает цикл fixed-timestep (1/60), адаптивный Touch-UI, баннер статуса и `Snap`/`F9`.
  */
 export async function bootCartridge(
   game: CartridgeGame,
@@ -265,14 +425,27 @@ export async function bootCartridge(
   if (document.head) {
     if (stateEl) document.head.appendChild(stateEl);
     if (engineEl) document.head.appendChild(engineEl);
+    if (!document.querySelector('meta[name="viewport"]')) {
+      const vp = document.createElement('meta');
+      vp.name = 'viewport';
+      vp.content =
+        'width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover';
+      document.head.appendChild(vp);
+    }
+    if (!document.getElementById(RUNTIME_STYLE_ID)) {
+      const styleEl = document.createElement('style');
+      styleEl.id = RUNTIME_STYLE_ID;
+      styleEl.textContent = RUNTIME_LOCK_RULE;
+      document.head.appendChild(styleEl);
+    }
   }
 
-  // 2. Очищаем document.body от мусорных текстовых и случайных узлов PNG
+  // 2. Очищаем document.body от мусорных текстовых и случайных узлов PNG + защита от зума/скролла
   document.title = game.meta.title;
   document.documentElement.style.cssText = 'margin:0;height:100%;overflow:hidden;background:#000';
   document.body.replaceChildren();
   document.body.style.cssText =
-    'margin:0;width:100%;height:100%;overflow:hidden;background:#000;display:flex;align-items:center;justify-content:center;position:relative;user-select:none';
+    'margin:0;width:100%;height:100%;overflow:hidden;background:#000;display:flex;align-items:center;justify-content:center;position:relative';
 
   // 3. Создаём полноэкранный канвас с сохранением пропорций meta.resolution
   const [width, height] = game.meta.resolution;
@@ -291,7 +464,7 @@ export async function bootCartridge(
   snapButton.textContent = 'Snap (F9)';
   snapButton.title = `${game.meta.controlsHint} | F9: Save PNG cartridge`;
   snapButton.style.cssText =
-    'position:fixed;top:10px;right:10px;z-index:30;padding:6px 12px;border:1px solid rgba(255,255,255,0.28);border-radius:6px;background:rgba(12,14,18,0.78);color:#f4f6f8;font:600 12px/1.2 system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(4px)';
+    'position:fixed;top:max(10px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));z-index:30;padding:6px 12px;border:1px solid rgba(255,255,255,0.28);border-radius:6px;background:rgba(12,14,18,0.78);color:#f4f6f8;font:600 12px/1.2 system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(4px)';
   document.body.appendChild(snapButton);
 
   // 5. Инициализация аудио, игры и восстановление состояния
@@ -318,10 +491,20 @@ export async function bootCartridge(
     game.loadDefaultState();
   }
 
-  // 6. Создаём стартовое меню (#png-menu) и баннер статуса (#png-status)
+  // 6. Автоопределение сенсорного устройства, меню (#png-menu), баннер (#png-status) и Touch-UI
+  const touchProfile: TouchControlProfile = game.meta.touchControls ?? 'none';
+  const hasBuiltInTouch = isBuiltInTouchProfile(touchProfile);
+  let isTouchDevice = detectTouchDevice();
+  let touchUiOverride: boolean | null = null;
+
   const autoStart = options?.autoStart ?? false;
   let paused = !autoStart;
-  const { menuEl, playButton } = createStartMenu(game, isSavedState);
+
+  const { menuEl, playButton, touchToggleButton } = createStartMenu(
+    game,
+    isSavedState,
+    hasBuiltInTouch,
+  );
   if (!paused) {
     menuEl.hidden = true;
     menuEl.style.display = 'none';
@@ -330,6 +513,101 @@ export async function bootCartridge(
 
   const { statusEl, titleEl, subtitleEl, restartButton } = createStatusBanner();
   document.body.appendChild(statusEl);
+
+  const touchBuilt = hasBuiltInTouch ? createTouchControls(touchProfile) : null;
+  const touchControlsEl = touchBuilt?.container ?? null;
+  if (touchControlsEl) {
+    document.body.appendChild(touchControlsEl);
+  }
+
+  // 7. Сбор InputSnapshot и изолированный мультитач-роутинг по pointerId
+  const input: InputSnapshot = {
+    keysDown: new Set<string>(),
+    pointerX: 0.5,
+    pointerY: 0.5,
+    pointerButtons: 0,
+    wheelDelta: 0,
+    isTouch: isTouchDevice,
+  };
+
+  const activeButtonPointers = new Map<number, { code: string; el: HTMLButtonElement }>();
+  const activeTouchKeyCounts = new Map<string, number>();
+  let activeCanvasPointerId: number | null = null;
+
+  const setTouchBtnVisual = (el: HTMLButtonElement, active: boolean): void => {
+    el.dataset.active = active ? '1' : '0';
+    el.style.background = active ? TOUCH_BTN_ACTIVE_BG : TOUCH_BTN_BG;
+    el.style.color = active ? '#11161f' : '#f4f6f8';
+  };
+
+  const releaseTouchPointer = (pointerId: number): void => {
+    const entry = activeButtonPointers.get(pointerId);
+    if (!entry) return;
+    activeButtonPointers.delete(pointerId);
+    const prev = activeTouchKeyCounts.get(entry.code) ?? 1;
+    if (prev <= 1) {
+      activeTouchKeyCounts.delete(entry.code);
+      input.keysDown.delete(entry.code);
+    } else {
+      activeTouchKeyCounts.set(entry.code, prev - 1);
+    }
+    let stillHeldOnBtn = false;
+    for (const active of activeButtonPointers.values()) {
+      if (active.el === entry.el) {
+        stillHeldOnBtn = true;
+        break;
+      }
+    }
+    if (!stillHeldOnBtn) setTouchBtnVisual(entry.el, false);
+  };
+
+  const releaseAllTouchButtons = (): void => {
+    for (const entry of activeButtonPointers.values()) {
+      setTouchBtnVisual(entry.el, false);
+    }
+    for (const code of activeTouchKeyCounts.keys()) {
+      input.keysDown.delete(code);
+    }
+    activeButtonPointers.clear();
+    activeTouchKeyCounts.clear();
+  };
+
+  const isTouchUiEnabled = (): boolean => hasBuiltInTouch && (touchUiOverride ?? isTouchDevice);
+
+  const syncTouchUi = (): void => {
+    const enabled = isTouchUiEnabled();
+    document.documentElement.dataset.pngTouch = isTouchDevice ? '1' : '0';
+    if (touchToggleButton) {
+      touchToggleButton.textContent = enabled ? 'Touch UI: On' : 'Touch UI: Off';
+      touchToggleButton.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    }
+    if (touchControlsEl) {
+      const visible = enabled && !paused && statusEl.hidden;
+      if (visible) {
+        touchControlsEl.hidden = false;
+        touchControlsEl.style.display = 'flex';
+      } else {
+        if (!touchControlsEl.hidden) releaseAllTouchButtons();
+        touchControlsEl.hidden = true;
+        touchControlsEl.style.display = 'none';
+      }
+    }
+  };
+
+  const setTouchUiEnabled = (enabled: boolean): void => {
+    if (!hasBuiltInTouch) return;
+    touchUiOverride = enabled;
+    syncTouchUi();
+  };
+
+  const markTouchSeen = (e: PointerEvent): void => {
+    if (e.pointerType !== 'touch') return;
+    if (!isTouchDevice) {
+      isTouchDevice = true;
+      input.isTouch = true;
+      syncTouchUi();
+    }
+  };
 
   let lastStatusKey = '';
   const syncStatusOverlay = (): void => {
@@ -340,6 +618,7 @@ export async function bootCartridge(
         lastStatusKey = '';
         statusEl.hidden = true;
         statusEl.style.display = 'none';
+        syncTouchUi();
       }
       return;
     }
@@ -355,31 +634,23 @@ export async function bootCartridge(
     restartButton.textContent = actionLabel;
     statusEl.hidden = false;
     statusEl.style.display = 'flex';
+    syncTouchUi();
   };
 
   // Первый рендер — живая сцена сразу видна под меню и готова к Snap
   let lastAlpha = 0;
   game.render(lastAlpha);
   syncStatusOverlay();
+  syncTouchUi();
   document.documentElement.dataset.pngReady = '1';
   document.documentElement.dataset.pngPaused = paused ? '1' : '0';
 
-  // 7. Сбор InputSnapshot
-  const input: InputSnapshot = {
-    keysDown: new Set<string>(),
-    pointerX: 0.5,
-    pointerY: 0.5,
-    pointerButtons: 0,
-    wheelDelta: 0,
-  };
-
-  const updatePointer = (e: PointerEvent): void => {
+  const updatePointerCoords = (e: PointerEvent): void => {
     const rect = canvas.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       input.pointerX = clamp01((e.clientX - rect.left) / rect.width);
       input.pointerY = clamp01((e.clientY - rect.top) / rect.height);
     }
-    input.pointerButtons = e.buttons;
   };
 
   let snapping = false;
@@ -426,6 +697,7 @@ export async function bootCartridge(
     input.keysDown.clear();
     input.wheelDelta = 0;
     syncStatusOverlay();
+    syncTouchUi();
     ensureLoopRunning();
   };
 
@@ -437,7 +709,10 @@ export async function bootCartridge(
       menuEl.style.display = 'none';
       document.documentElement.dataset.pngPaused = '0';
     }
+    releaseAllTouchButtons();
+    activeCanvasPointerId = null;
     input.keysDown.clear();
+    input.pointerButtons = 0;
     input.wheelDelta = 0;
     accumulator = 0;
     lastAlpha = 0;
@@ -445,6 +720,7 @@ export async function bootCartridge(
     action();
     game.render(0);
     syncStatusOverlay();
+    syncTouchUi();
     ensureLoopRunning();
   };
 
@@ -544,25 +820,53 @@ export async function bootCartridge(
   };
 
   const onKeyUp = (e: KeyboardEvent): void => {
-    input.keysDown.delete(e.code);
+    if (!activeTouchKeyCounts.has(e.code)) {
+      input.keysDown.delete(e.code);
+    }
   };
 
   const onBlur = (): void => {
+    releaseAllTouchButtons();
+    activeCanvasPointerId = null;
     input.keysDown.clear();
     input.pointerButtons = 0;
   };
 
   const onPointerDown = (e: PointerEvent): void => {
     unlockAudio();
-    updatePointer(e);
+    markTouchSeen(e);
+    if (activeButtonPointers.has(e.pointerId)) return;
+    if (e.pointerType === 'touch') e.preventDefault();
+    if (activeCanvasPointerId === null || e.pointerType !== 'touch') {
+      activeCanvasPointerId = e.pointerId;
+      updatePointerCoords(e);
+      input.pointerButtons = e.pointerType === 'touch' ? e.buttons || 1 : e.buttons;
+    }
   };
 
   const onPointerMove = (e: PointerEvent): void => {
-    updatePointer(e);
+    if (activeButtonPointers.has(e.pointerId)) return;
+    if (activeCanvasPointerId !== null && e.pointerId !== activeCanvasPointerId) return;
+    updatePointerCoords(e);
+    input.pointerButtons =
+      e.pointerType === 'touch'
+        ? activeCanvasPointerId === e.pointerId
+          ? e.buttons || 1
+          : 0
+        : e.buttons;
   };
 
   const onPointerUp = (e: PointerEvent): void => {
-    updatePointer(e);
+    if (activeButtonPointers.has(e.pointerId)) {
+      releaseTouchPointer(e.pointerId);
+      return;
+    }
+    if (activeCanvasPointerId !== null && e.pointerId !== activeCanvasPointerId) return;
+    if (e.pointerId === activeCanvasPointerId) {
+      activeCanvasPointerId = null;
+    }
+    updatePointerCoords(e);
+    input.pointerButtons = e.pointerType === 'touch' ? 0 : e.buttons;
   };
 
   const onWheel = (e: WheelEvent): void => {
@@ -571,6 +875,9 @@ export async function bootCartridge(
   };
 
   const stopOverlayPointer = (e: Event): void => {
+    if ('pointerType' in e) {
+      markTouchSeen(e as PointerEvent);
+    }
     e.stopPropagation();
   };
 
@@ -585,10 +892,58 @@ export async function bootCartridge(
     resume();
   };
 
+  const onTouchToggleClick = (e: MouseEvent): void => {
+    e.stopPropagation();
+    setTouchUiEnabled(!isTouchUiEnabled());
+  };
+
   const onRestartClick = (e: MouseEvent): void => {
     e.stopPropagation();
     triggerStatusAction();
   };
+
+  // Подписки на виртуальные кнопки мультитач-оверлея
+  const touchBtnCleanups: Array<() => void> = [];
+  if (touchBuilt) {
+    for (const { el, code } of touchBuilt.buttons) {
+      const onBtnDown = (e: PointerEvent): void => {
+        e.preventDefault();
+        e.stopPropagation();
+        unlockAudio();
+        markTouchSeen(e);
+        if (activeButtonPointers.has(e.pointerId)) return;
+        try {
+          el.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Игнорируем в окружениях без поддержки pointer capture (например, синтетические события)
+        }
+        activeButtonPointers.set(e.pointerId, { code, el });
+        activeTouchKeyCounts.set(code, (activeTouchKeyCounts.get(code) ?? 0) + 1);
+        input.keysDown.add(code);
+        setTouchBtnVisual(el, true);
+      };
+      const onBtnMove = (e: PointerEvent): void => {
+        e.stopPropagation();
+      };
+      const onBtnUp = (e: PointerEvent): void => {
+        e.preventDefault();
+        e.stopPropagation();
+        releaseTouchPointer(e.pointerId);
+      };
+      el.addEventListener('pointerdown', onBtnDown);
+      el.addEventListener('pointermove', onBtnMove);
+      el.addEventListener('pointerup', onBtnUp);
+      el.addEventListener('pointercancel', onBtnUp);
+      el.addEventListener('lostpointercapture', onBtnUp);
+      touchBtnCleanups.push(() => {
+        el.removeEventListener('pointerdown', onBtnDown);
+        el.removeEventListener('pointermove', onBtnMove);
+        el.removeEventListener('pointerup', onBtnUp);
+        el.removeEventListener('pointercancel', onBtnUp);
+        el.removeEventListener('lostpointercapture', onBtnUp);
+      });
+    }
+  }
 
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
@@ -596,11 +951,13 @@ export async function bootCartridge(
   canvas.addEventListener('pointerdown', onPointerDown);
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', onPointerUp);
   canvas.addEventListener('wheel', onWheel, { passive: false });
   snapButton.addEventListener('pointerdown', stopOverlayPointer);
   snapButton.addEventListener('click', onSnapClick);
   menuEl.addEventListener('pointerdown', stopOverlayPointer);
   playButton.addEventListener('click', onPlayClick);
+  touchToggleButton?.addEventListener('click', onTouchToggleClick);
   statusEl.addEventListener('pointerdown', stopOverlayPointer);
   restartButton.addEventListener('click', onRestartClick);
 
@@ -624,17 +981,21 @@ export async function bootCartridge(
       cancelAnimationFrame(rafId);
       rafId = 0;
     }
+    releaseAllTouchButtons();
+    for (const off of touchBtnCleanups) off();
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', onBlur);
     canvas.removeEventListener('pointerdown', onPointerDown);
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);
+    window.removeEventListener('pointercancel', onPointerUp);
     canvas.removeEventListener('wheel', onWheel);
     snapButton.removeEventListener('pointerdown', stopOverlayPointer);
     snapButton.removeEventListener('click', onSnapClick);
     menuEl.removeEventListener('pointerdown', stopOverlayPointer);
     playButton.removeEventListener('click', onPlayClick);
+    touchToggleButton?.removeEventListener('click', onTouchToggleClick);
     statusEl.removeEventListener('pointerdown', stopOverlayPointer);
     restartButton.removeEventListener('click', onRestartClick);
     if (audio) void audio.close().catch(() => {});
@@ -647,8 +1008,12 @@ export async function bootCartridge(
     playButton,
     statusEl,
     restartButton,
+    touchControlsEl,
+    touchToggleButton,
     input,
     isPaused: () => paused,
+    isTouchUiEnabled,
+    setTouchUiEnabled,
     resume,
     restart,
     triggerStatusAction,

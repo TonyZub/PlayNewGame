@@ -172,13 +172,16 @@ tree-shaking в Vite/Rollup:
 уведомления всех игровых ролей (`[FYI]`).
 
 ```ts
+export type TouchControlProfile = 'none' | 'platformer' | 'dpad' | 'orbit' | 'custom';
+
 export interface CartridgeMeta {
-  id: string;                   // Стабильный строковый ID, например "lamplight-pursuit"
-  title: string;                // Отображаемое имя
-  version: number;              // Версия бинарной схемы сериализации игры
-  resolution: [number, number]; // Целевой размер кадра, рекомендуется [960, 540]
-  controlsHint: string;         // Подсказка по управлению (1 строка)
-  tutorial?: string;            // Краткий туториал на английском (строки через \n)
+  id: string;                            // Стабильный строковый ID, например "lamplight-pursuit"
+  title: string;                         // Отображаемое имя
+  version: number;                       // Версия бинарной схемы сериализации игры
+  resolution: [number, number];          // Целевой размер кадра, рекомендуется [960, 540]
+  controlsHint: string;                  // Подсказка по управлению (1 строка)
+  tutorial?: string;                     // Краткий туториал на английском (строки через \n)
+  touchControls?: TouchControlProfile;   // Профиль адаптивного Touch-UI (по умолчанию 'none')
 }
 
 export interface CartridgeStatusOverlay {
@@ -193,6 +196,7 @@ export interface InputSnapshot {
   pointerY: number;             // Нормализованная координата Y в [0, 1]
   pointerButtons: number;       // Битовая маска MouseEvent.buttons
   wheelDelta: number;           // Накопленная дельта колеса за тик
+  isTouch?: boolean;            // true на сенсорных устройствах (auto-detect или pointerType === 'touch')
 }
 
 export interface CartridgeGame {
@@ -209,6 +213,24 @@ export interface CartridgeGame {
   onRestart?(): void;
 }
 ```
+
+### Адаптивный Touch-UI в рантайме (`meta.touchControls`)
+
+Рантайм автоматически определяет сенсорное устройство (`matchMedia('(pointer: coarse)') || navigator.maxTouchPoints > 0`,
+плюс авто-активация при первом событии `pointerType === 'touch'`), выставляет `touch-action: none` на `html/body/#png-canvas`
+и показывает мультитач-оверлей `#png-touch-controls` только во время активной игры (скрыт на `#png-menu`/`#png-status` и
+никогда не попадает на `.png`-картинку). В `#png-menu` для встроенных профилей отображается ручной переключатель
+`#png-touch-toggle` (`Touch UI: On` / `Touch UI: Off`).
+
+| Профиль `touchControls` | Виртуальные кнопки (`[data-png-key]`) | Ввод на `<canvas>` |
+|---|---|---|
+| `'platformer'` | Слева `◀` (`ArrowLeft`), `▶` (`ArrowRight`); справа `Focus` (`ShiftLeft`), `Jump` (`Space`) | Тап/драг вне кнопок -> `pointerX/pointerY` (прицеливание) |
+| `'dpad'` | Слева крестовина (`ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`); справа `Action` (`Space`) | Тап/драг пробрасывается |
+| `'orbit'` | Слева `L Stop` (`KeyQ`), `R Stop` (`KeyE`); справа `Reset Cam` (`KeyC`), `Drop` (`Space`) | Тап/драг -> орбита камеры и перетаскивание противовесов |
+| `'none'` / `'custom'` | Оверлей `#png-touch-controls` и `#png-touch-toggle` не создаются | `touch-action: none` и проброс pointer/touch работают |
+
+DOM-селекторы для QA/E2E: `#png-touch-controls` (`[data-png-touch-profile]`), `[data-png-key="<code>"]`,
+`#png-touch-toggle` (`[data-png-touch-toggle]`, `aria-pressed`), `html[data-png-touch="1"|"0"]`.
 
 ### Обязательные свойства реализации игры
 

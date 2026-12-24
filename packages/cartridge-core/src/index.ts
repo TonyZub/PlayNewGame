@@ -70,8 +70,16 @@ export {
   PNG_RESTART_BUTTON_ID,
   PNG_SNAP_BUTTON_ID,
   PNG_STATUS_ELEMENT_ID,
+  PNG_TOUCH_CONTROLS_ID,
+  PNG_TOUCH_TOGGLE_ID,
   bootCartridge,
   captureCanvasRgb,
 } from './runtime';
 export type { BootCartridgeOptions, BootOptions, CartridgeRuntimeHandle } from './runtime';
-export type { CartridgeGame, CartridgeMeta, CartridgeStatusOverlay, InputSnapshot } from './types';
+export type {
+  CartridgeGame,
+  CartridgeMeta,
+  CartridgeStatusOverlay,
+  InputSnapshot,
+  TouchControlProfile,
+} from './types';

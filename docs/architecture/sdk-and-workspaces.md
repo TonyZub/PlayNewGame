@@ -3,6 +3,7 @@
 Документ описывает устройство монорепозитория PlayNewGame, правила подключения пакетов и игр ролями
 (`prockit`, `lamplight`, `solar`, `player`), а также контракт `CartridgeGame` и API `bitstream.ts`.
 Первоисточник требований — `docs/SPEC.md` (§1, §2, §3.5, §4).
+Самодостаточный скилл-гайд для создания новых игр внешними ИИ-чатами — `docs/architecture/create-game-skill.md`.
 
 ---
 

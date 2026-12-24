@@ -133,7 +133,28 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
     try {
       await page.goto(baseUrl, { waitUntil: 'networkidle' });
 
-      // 0. Проверяем фавикон и theme-color без 404 в собранной статике
+      // 0. Проверяем фавикон, CNAME, canonical, OpenGraph и theme-color без 404 в собранной статике
+      const cnamePath = path.join(PLAYER_DIST_DIR, 'CNAME');
+      expect(fs.existsSync(cnamePath), 'dist/CNAME отсутствует после vite build').toBe(true);
+      expect(fs.readFileSync(cnamePath, 'utf8').trim()).toBe('playnewgame.dev');
+
+      await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+        'href',
+        'https://playnewgame.dev/',
+      );
+      await expect(page.locator('meta[property="og:url"]')).toHaveAttribute(
+        'content',
+        'https://playnewgame.dev/',
+      );
+      await expect(page.locator('meta[property="og:type"]')).toHaveAttribute('content', 'website');
+      await expect(page.locator('meta[property="og:title"]')).toHaveAttribute(
+        'content',
+        /PlayNewGame/,
+      );
+      await expect(page.locator('meta[property="og:description"]')).toHaveAttribute(
+        'content',
+        /PNG\/HTML/i,
+      );
       await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', './favicon.svg');
       await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#0b0f17');
       const faviconRes = await page.request.get(`${baseUrl}/favicon.svg`);

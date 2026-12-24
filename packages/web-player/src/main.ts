@@ -257,6 +257,7 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
   };
 
   const launchGalleryItem = async (item: GalleryCartridge): Promise<void> => {
+    stageFrame.scrollIntoView({ block: 'start' });
     try {
       const response = await fetch(item.url, { cache: 'no-store' });
       if (!response.ok) {

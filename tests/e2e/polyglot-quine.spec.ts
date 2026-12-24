@@ -191,6 +191,13 @@ async function openPolyglotOffline(
   await expect(menu).toBeHidden();
   await expect(page.locator('html')).toHaveAttribute('data-png-paused', '0');
 
+  // На десктопе (hasTouch: false) слой #png-touch-controls по умолчанию скрыт
+  await expect(page.locator('html')).toHaveAttribute('data-png-touch', '0');
+  const touchControls = page.locator('#png-touch-controls');
+  if ((await touchControls.count()) > 0) {
+    await expect(touchControls).toBeHidden();
+  }
+
   await waitFrames(page, 8);
 
   const canvasMetrics = await page.evaluate(() => {

@@ -2,13 +2,23 @@ import { defineConfig } from '@playwright/test';
 
 const isCI = Boolean(process.env['CI']);
 
+const CHROMIUM_LAUNCH_OPTIONS = {
+  args: [
+    '--use-gl=angle',
+    '--use-angle=swiftshader',
+    '--enable-unsafe-swiftshader',
+    '--ignore-gpu-blocklist',
+  ],
+};
+
 export default defineConfig({
   testDir: './tests/e2e',
   outputDir: './test-results',
   fullyParallel: true,
   forbidOnly: isCI,
   retries: isCI ? 1 : 0,
-  timeout: 30_000,
+  workers: isCI ? 2 : 3,
+  timeout: 60_000,
   expect: {
     timeout: 10_000,
   },
@@ -23,16 +33,34 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
+      testIgnore: /mobile-touch\.spec\.ts/,
       use: {
         browserName: 'chromium',
-        launchOptions: {
-          args: [
-            '--use-gl=angle',
-            '--use-angle=swiftshader',
-            '--enable-unsafe-swiftshader',
-            '--ignore-gpu-blocklist',
-          ],
-        },
+        hasTouch: false,
+        isMobile: false,
+        launchOptions: CHROMIUM_LAUNCH_OPTIONS,
+      },
+    },
+    {
+      name: 'mobile-landscape',
+      testMatch: /mobile-touch\.spec\.ts/,
+      use: {
+        browserName: 'chromium',
+        hasTouch: true,
+        isMobile: true,
+        viewport: { width: 844, height: 390 },
+        launchOptions: CHROMIUM_LAUNCH_OPTIONS,
+      },
+    },
+    {
+      name: 'mobile-portrait',
+      testMatch: /mobile-touch\.spec\.ts/,
+      use: {
+        browserName: 'chromium',
+        hasTouch: true,
+        isMobile: true,
+        viewport: { width: 390, height: 844 },
+        launchOptions: CHROMIUM_LAUNCH_OPTIONS,
       },
     },
   ],

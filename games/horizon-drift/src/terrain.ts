@@ -193,8 +193,9 @@ export function getVisibleLandmarks(
         if (dCamSq > rSq) continue;
 
         // Очищаем стартовую точку, коридор к стартовой арке и зону вокруг маяка
+        const dArch0Sq = (lx - arch0X) ** 2 + (lz - arch0Z) ** 2;
         if (lx * lx + lz * lz < 20 * 20) continue;
-        if ((lx - arch0X) ** 2 + (lz - arch0Z) ** 2 < 16 * 16) continue;
+        if (dArch0Sq < 16 * 16) continue;
         if ((lx - beaconX) ** 2 + (lz - beaconZ) ** 2 < 14 * 14) continue;
 
         const yaw = (hash2i(sx, sz, sSeed ^ 0x7f4a7c15) - 0.5) * Math.PI * 2;
@@ -203,6 +204,8 @@ export function getVisibleLandmarks(
         const ly = sampleHeight(lx, lz, seed);
 
         if (slot === 0 && rk < 0.34) {
+          // Не ставим вторую случайную арку вплотную к витринной стартовой арке
+          if (dArch0Sq < 48 * 48) continue;
           result.push({
             kind: 'arch',
             x: lx,

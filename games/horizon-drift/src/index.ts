@@ -12,48 +12,20 @@ import type {
 import { createHorizonAudio, type HorizonAudio } from './audio';
 import { generateHorizonMeshes } from './meshes';
 import { createInitialHorizonState, stepHorizonPhysics } from './physics';
+import { createHorizonRenderer } from './render';
 import { buildHorizonDebugOverlayGeometry, buildHorizonRenderFrame } from './scene';
 import { deserializeHorizonState, HORIZON_STATE_VERSION, serializeHorizonState } from './serialize';
 import { createTerrainGridCache, DEFAULT_TERRAIN_SEED } from './terrain';
 import {
   RESOLUTION_HEIGHT,
   RESOLUTION_WIDTH,
-  type HorizonMeshId,
-  type HorizonRenderFrame,
   type HorizonRenderer,
   type HorizonState,
-  type MeshData,
 } from './types';
 
 export interface CreateHorizonGameOptions {
-  /** Подключаемый 3D-рендер (games/horizon-drift/src/render/ от prockit в #34). */
+  /** Подключаемый 3D-рендер (по умолчанию — WebGL2-рендер из games/horizon-drift/src/render/). */
   renderer?: HorizonRenderer;
-}
-
-/**
- * Минимальный безопасный no-shader fallback до подключения WebGL2-рендера из src/render/.
- */
-function createFallbackRenderer(): HorizonRenderer {
-  let gl: WebGL2RenderingContext | null = null;
-  let width = RESOLUTION_WIDTH;
-  let height = RESOLUTION_HEIGHT;
-
-  return {
-    init(canvas: HTMLCanvasElement, _meshes: Record<HorizonMeshId, MeshData>): void {
-      width = canvas.width;
-      height = canvas.height;
-      gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
-    },
-    render(frame: HorizonRenderFrame): void {
-      if (!gl) return;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, width, height);
-      const flash = frame.hud.bonusFlash * 0.12;
-      // Тёплый закатный градиент-заглушка до подключения src/render/ (#34)
-      gl.clearColor(0.86 + flash, 0.48 + flash * 0.5, 0.24, 1.0);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    },
-  };
 }
 
 export function createGame(options?: CreateHorizonGameOptions): CartridgeGame {
@@ -74,7 +46,7 @@ export function createGame(options?: CreateHorizonGameOptions): CartridgeGame {
 
   let state: HorizonState = createInitialHorizonState(DEFAULT_TERRAIN_SEED);
   const terrainCache = createTerrainGridCache();
-  const renderer: HorizonRenderer = options?.renderer ?? createFallbackRenderer();
+  const renderer: HorizonRenderer = options?.renderer ?? createHorizonRenderer();
   let rendererInitialized = false;
   let audioBridge: HorizonAudio = createHorizonAudio(null);
 

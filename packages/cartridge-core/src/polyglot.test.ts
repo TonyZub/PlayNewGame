@@ -5,6 +5,8 @@ import {
   BitWriter,
   FIXED_DT,
   HTML_RESET_GUARD,
+  MAX_DYNAMIC_HEIGHT,
+  MAX_DYNAMIC_WIDTH,
   PNGM_FLAG_QUICKSAVE,
   PNG_CANVAS_ELEMENT_ID,
   PNG_ENGINE_ELEMENT_ID,
@@ -21,6 +23,8 @@ import {
   buildPolyglotCartridge,
   buildPolyglotTail,
   bytesToBase64,
+  captureCanvasRgb,
+  computeBackingSize,
   decodePng,
   deflate,
   escapeInlineScript,
@@ -996,5 +1000,161 @@ describe('Autonomous runtime & Quine snap cycle (runtime.ts)', () => {
       makePointerEvt('pointerup', { pointerId: 3, clientX: 150, clientY: 25, buttons: 0 }),
     );
     expect(h.input.pointerButtons).toBe(0);
+  });
+
+  it('computes 16:9 HiDPI/2K backing sizes within [meta.resolution .. 2560x1440]', () => {
+    expect(computeBackingSize(960, 540, 1, 960, 540)).toEqual([960, 540]);
+    expect(computeBackingSize(640, 360, 1, 960, 540)).toEqual([960, 540]);
+    expect(computeBackingSize(1920, 1080, 1, 960, 540)).toEqual([1920, 1080]);
+    expect(computeBackingSize(1280, 720, 1.5, 960, 540)).toEqual([1920, 1080]);
+    expect(computeBackingSize(2560, 1440, 1, 960, 540)).toEqual([
+      MAX_DYNAMIC_WIDTH,
+      MAX_DYNAMIC_HEIGHT,
+    ]);
+    // 4K или DPR > 2 ограничиваются потолком 2560x1440 и DPR <= 2
+    expect(computeBackingSize(3840, 2160, 2, 960, 540)).toEqual([2560, 1440]);
+    expect(computeBackingSize(1000, 562.5, 3, 960, 540)).toEqual([2000, 1125]);
+    // Не-16:9 контейнер сохраняет точные пропорции 16:9
+    expect(computeBackingSize(2560, 1080, 1, 960, 540)).toEqual([1920, 1080]);
+  });
+
+  it('keeps fixed resolution without resize(), scales up to 2K with opt-in resize(), and snaps at meta.resolution', async () => {
+    const origW = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+    const origH = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+    const origDpr = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+    const setViewport = (w: number, h: number, dpr = 1): void => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: w });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: h });
+      Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: dpr });
+    };
+
+    try {
+      setViewport(2560, 1440, 1);
+
+      // 1. Игра БЕЗ resize(): остаётся строго на 960x540 (100% обратная совместимость)
+      const legacyGame = createProfileGame('none');
+      const legacyHandle = await bootCartridge(legacyGame, {
+        captureRgb: () => makeRgb(960, 540, 1),
+        onSnapDownload: () => {},
+      });
+      expect(legacyHandle.canvas.width).toBe(960);
+      expect(legacyHandle.canvas.height).toBe(540);
+      window.dispatchEvent(new Event('resize'));
+      expect(legacyHandle.canvas.width).toBe(960);
+      expect(legacyHandle.canvas.height).toBe(540);
+      legacyHandle.destroy();
+
+      // 2. Игра С opt-in resize(): стартует в 2560x1440, реагирует на ресайз и при Snap снимает meta.resolution
+      const resizeCalls: Array<[number, number]> = [];
+      let renders = 0;
+      const hiDpiGame: CartridgeGame = {
+        meta: {
+          id: 'hidpi-test',
+          title: 'HiDPI Test',
+          version: 1,
+          resolution: [32, 18],
+          controlsHint: 'F9: Snap',
+        },
+        init() {},
+        loadDefaultState() {},
+        step() {},
+        render() {
+          renders += 1;
+        },
+        resize(w: number, h: number) {
+          resizeCalls.push([w, h]);
+        },
+        serializeState() {
+          return new Uint8Array([42]);
+        },
+        deserializeState() {},
+      };
+
+      const capturedTargets: Array<[number, number, number, number]> = [];
+      const hiHandle = await bootCartridge(hiDpiGame, {
+        captureRgb: (canvas, targetW, targetH) => {
+          capturedTargets.push([canvas.width, canvas.height, targetW, targetH]);
+          return makeRgb(targetW, targetH, 7);
+        },
+        onSnapDownload: () => {},
+      });
+      cleanup = () => hiHandle.destroy();
+
+      expect(hiHandle.canvas.width).toBe(2560);
+      expect(hiHandle.canvas.height).toBe(1440);
+      expect(resizeCalls).toEqual([[2560, 1440]]);
+      expect(renders).toBe(1);
+
+      // Ресайз окна до 1920x1080 обновляет backing size, вызывает resize() и сразу перерисовывает
+      setViewport(1920, 1080, 1);
+      window.dispatchEvent(new Event('resize'));
+      expect(hiHandle.canvas.width).toBe(1920);
+      expect(hiHandle.canvas.height).toBe(1080);
+      expect(resizeCalls).toEqual([
+        [2560, 1440],
+        [1920, 1080],
+      ]);
+      expect(renders).toBe(2);
+
+      // Snap на HiDPI-канвасе (1920x1080) снимает PNG строго в meta.resolution (32x18)
+      const snapped = await hiHandle.snap();
+      expect(capturedTargets).toEqual([[1920, 1080, 32, 18]]);
+      const decoded = await decodePng(snapped);
+      expect(decoded.width).toBe(32);
+      expect(decoded.height).toBe(18);
+    } finally {
+      if (origW) Object.defineProperty(window, 'innerWidth', origW);
+      if (origH) Object.defineProperty(window, 'innerHeight', origH);
+      if (origDpr) Object.defineProperty(window, 'devicePixelRatio', origDpr);
+    }
+  });
+
+  it('downscales oversized canvas to targetWidth x targetHeight in captureCanvasRgb', () => {
+    const bigCanvas = document.createElement('canvas');
+    bigCanvas.width = 8;
+    bigCanvas.height = 4;
+
+    const drawCalls: Array<[unknown, number, number, number, number]> = [];
+    const origCreate = document.createElement.bind(document);
+    const createSpy = (tagName: string): HTMLElement => {
+      const el = origCreate(tagName);
+      if (tagName.toLowerCase() === 'canvas') {
+        const c = el as HTMLCanvasElement;
+        c.getContext = ((kind: string) => {
+          if (kind !== '2d') return null;
+          return {
+            fillStyle: '',
+            imageSmoothingEnabled: false,
+            imageSmoothingQuality: 'low',
+            fillRect: () => {},
+            drawImage: (src: unknown, dx: number, dy: number, dw: number, dh: number) => {
+              drawCalls.push([src, dx, dy, dw, dh]);
+            },
+            getImageData: (_x: number, _y: number, w: number, h: number) => {
+              const data = new Uint8ClampedArray(w * h * 4);
+              for (let i = 0; i < w * h; i++) {
+                data[i * 4] = 12;
+                data[i * 4 + 1] = 34;
+                data[i * 4 + 2] = 56;
+                data[i * 4 + 3] = 255;
+              }
+              return { data, width: w, height: h };
+            },
+          };
+        }) as HTMLCanvasElement['getContext'];
+      }
+      return el;
+    };
+
+    const prevCreate = document.createElement;
+    document.createElement = createSpy as typeof document.createElement;
+    try {
+      const rgb = captureCanvasRgb(bigCanvas, 4, 2);
+      expect(drawCalls).toEqual([[bigCanvas, 0, 0, 4, 2]]);
+      expect(rgb.length).toBe(4 * 2 * 3);
+      expect(Array.from(rgb.subarray(0, 6))).toEqual([12, 34, 56, 12, 34, 56]);
+    } finally {
+      document.createElement = prevCreate;
+    }
   });
 });

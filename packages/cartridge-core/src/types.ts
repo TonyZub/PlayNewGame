@@ -104,4 +104,12 @@ export interface CartridgeGame {
    * Если не задан, рантайм вызывает `loadDefaultState()`.
    */
   onRestart?(): void;
+
+  /**
+   * Опционально (opt-in): адаптация рендера под HiDPI/2K backing-размер канваса (до 2560×1440).
+   * Если метод задан, рантайм автоматически обновляет `canvas.width/height` под размер окна × DPR
+   * (сохраняя пропорции `meta.resolution` и не опускаясь ниже `meta.resolution`) на старте и при ресайзе,
+   * а при `Snap (F9)` даунскейлит кадр обратно в `meta.resolution` (960×540) без роста веса PNG.
+   */
+  resize?(width: number, height: number): void;
 }

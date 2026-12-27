@@ -130,6 +130,8 @@ export function createGame(): CartridgeGame {
   let gl: WebGL2RenderingContext | null = null;
   let program: WebGLProgram | null = null;
   let vao: WebGLVertexArrayObject | null = null;
+  let viewW = WIDTH;
+  let viewH = HEIGHT;
   let uRes: WebGLUniformLocation | null = null;
   let uPos: WebGLUniformLocation | null = null;
   let uVel: WebGLUniformLocation | null = null;
@@ -261,7 +263,7 @@ export function createGame(): CartridgeGame {
       const rx = prevX + (x - prevX) * alpha;
       const ry = prevY + (y - prevY) * alpha;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, WIDTH, HEIGHT);
+      gl.viewport(0, 0, viewW, viewH);
       gl.useProgram(program);
       gl.bindVertexArray(vao);
       gl.uniform2f(uRes, WIDTH, HEIGHT);
@@ -270,6 +272,11 @@ export function createGame(): CartridgeGame {
       gl.uniform1f(uHalf, HALF_SIZE);
       gl.uniform1f(uHue, hue);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+    },
+
+    resize(w: number, h: number): void {
+      viewW = w;
+      viewH = h;
     },
 
     serializeState(): Uint8Array {

@@ -205,6 +205,9 @@ export interface CartridgeGame {
 
   /** Optional: called on `R` hotkey (e.g. retry current level without resetting multi-level progress). */
   onRestart?(): void;
+
+  /** Optional (opt-in): adapt WebGL2 viewport/FBOs to HiDPI/2K backing size (up to 2560x1440); Snap auto-downscales to meta.resolution. */
+  resize?(width: number, height: number): void;
 }
 ```
 
@@ -212,7 +215,8 @@ export interface CartridgeGame {
 You do **not** need to build pause menus, Game Over modals, touch pads, or save/download buttons yourself:
 - **Start Menu (`#png-menu` / `#png-play`):** Cartridges boot paused over the rendered first frame with `meta.title`, `meta.tutorial`, a `Saved state` badge + `Resume` button when loaded from an `F9` quicksave, and a manual `Touch UI: On/Off` toggle (`#png-touch-toggle`). Closing via click/`Enter`/`Space` unlocks Web Audio and starts the `1/60` loop without leaking the key press.
 - **Status Banner (`#png-status` / `#png-restart`):** Whenever `getStatusOverlay()` returns an object, the runtime renders a unified Game Over / Victory banner; clicking the button or pressing `Enter`/`Space` triggers `onStatusAction()` (fallback `onRestart()` → `loadDefaultState()`). Pressing `R` anytime triggers `onRestart()` (fallback `loadDefaultState()`).
-- **Quine Save (`F9` / `#png-snap`):** Calls `game.render(lastAlpha)`, reads pure RGB pixels directly from `<canvas>` (DOM overlays never leak into the `.png`!), packs `serializeState()` into `pnGm` + `#png-state`, sanitizes `IDAT`, and downloads `<meta.id>-snap.png`.
+- **Quine Save (`F9` / `#png-snap`):** Calls `game.render(lastAlpha)`, reads pure RGB pixels directly from `<canvas>` (DOM overlays never leak into the `.png`!), automatically downscales back to `meta.resolution` (`960×540`) if the game opted into HiDPI/2K `resize()`, packs `serializeState()` into `pnGm` + `#png-state`, sanitizes `IDAT`, and downloads `<meta.id>-snap.png`.
+- **Opt-in HiDPI/2K Resolution (`resize?(w, h)`):** Implement `resize(width, height)` to render crisply up to `2560×1440` (`clientSize * min(dpr, 2)`, preserving `meta.resolution` aspect ratio) on 2K/Retina displays without inflating `.png` size. Keep logical HUD/gameplay coordinates in `meta.resolution` (`960×540`) and scale only `gl.viewport(0, 0, width, height)` (and offscreen FBOs if used). Games omitting `resize()` stay fixed at `meta.resolution`.
 - **Adaptive Multitouch UI (`#png-touch-controls`):** Automatically shown on touch devices during active gameplay (hidden on desktop by default, hidden on `#png-menu`/`#png-status`). All touch buttons isolate `pointerId` so simultaneous movement + jump + canvas aiming works cleanly:
 
 | `meta.touchControls` | Virtual Buttons (`keysDown` codes) | Canvas Touch Routing |

@@ -64,6 +64,8 @@ export type {
 } from './polyglot';
 export {
   FIXED_DT,
+  MAX_DYNAMIC_HEIGHT,
+  MAX_DYNAMIC_WIDTH,
   PNG_CANVAS_ELEMENT_ID,
   PNG_MENU_ELEMENT_ID,
   PNG_PLAY_BUTTON_ID,
@@ -74,6 +76,7 @@ export {
   PNG_TOUCH_TOGGLE_ID,
   bootCartridge,
   captureCanvasRgb,
+  computeBackingSize,
 } from './runtime';
 export type { BootCartridgeOptions, BootOptions, CartridgeRuntimeHandle } from './runtime';
 export type {

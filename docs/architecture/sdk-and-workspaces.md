@@ -212,8 +212,19 @@ export interface CartridgeGame {
   getStatusOverlay?(): CartridgeStatusOverlay | null;
   onStatusAction?(): void;
   onRestart?(): void;
+  resize?(width: number, height: number): void;
 }
 ```
+
+### Opt-in HiDPI/2K авторазрешение канваса (`game.resize?`)
+
+- Если игра **не** реализует `resize?(width, height)`, `canvas.width/height` остаётся фиксированным (`meta.resolution`,
+  обычно `960×540`) — 100% обратная совместимость.
+- Если игра реализует `resize(width, height)`, рантайм на старте и при изменении размера окна (`window.resize` +
+  `ResizeObserver`) вычисляет backing-размер `clientWidth/Height × min(devicePixelRatio, 2)` с сохранением пропорций
+  `meta.resolution` в пределах `[meta.resolution .. 2560×1440]`, обновляет `canvas.width/height` и вызывает `game.resize(w, h)`.
+- При `Snap (F9)` рантайм синхронно даунскейлит HiDPI-кадр через временный 2D-канвас обратно в `meta.resolution` (`960×540`),
+  поэтому вес `IDAT`/`.png` картриджа не растёт (а картинка получает сглаженный SSAA-даунскейл).
 
 ### Адаптивный Touch-UI в рантайме (`meta.touchControls`)
 

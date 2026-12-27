@@ -24,6 +24,9 @@ import type {
 
 export const FIXED_DT = 1 / 60;
 const MAX_FRAME_DT = 0.1;
+export const MAX_DYNAMIC_WIDTH = 2560;
+export const MAX_DYNAMIC_HEIGHT = 1440;
+const MAX_DYNAMIC_DPR = 2;
 
 export const PNG_CANVAS_ELEMENT_ID = 'png-canvas';
 export const PNG_SNAP_BUTTON_ID = 'png-snap';
@@ -38,7 +41,7 @@ export interface BootCartridgeOptions {
   /** Сразу запускать симуляцию без стартового меню-паузы (по умолчанию false в картридже). */
   autoStart?: boolean;
   /** Переопределить захват RGB-пикселей с канваса (для headless/unit-тестов). */
-  captureRgb?: (canvas: HTMLCanvasElement) => Uint8Array;
+  captureRgb?: (canvas: HTMLCanvasElement, targetWidth: number, targetHeight: number) => Uint8Array;
   /** Переопределить скачивание файла при Snap (по умолчанию Blob + URL.createObjectURL). */
   onSnapDownload?: (bytes: Uint8Array, filename: string) => void;
   /** Кастомный HTML-парсер для санитайзера при Snap (по умолчанию DOMParser). */
@@ -78,12 +81,82 @@ export interface CartridgeRuntimeHandle {
 }
 
 /**
+ * Вычисляет целевой HiDPI/2K backing-размер канваса, сохраняя пропорции `baseW × baseH`,
+ * в пределах от `[baseW, baseH]` до `[MAX_DYNAMIC_WIDTH, MAX_DYNAMIC_HEIGHT]` (2560×1440).
+ */
+export function computeBackingSize(
+  cssWidth: number,
+  cssHeight: number,
+  dpr: number,
+  baseW: number,
+  baseH: number,
+): [number, number] {
+  const safeDpr = Math.min(Math.max(1, Number.isFinite(dpr) ? dpr : 1), MAX_DYNAMIC_DPR);
+  const rawScale =
+    cssWidth > 0 && cssHeight > 0
+      ? Math.min((cssWidth * safeDpr) / baseW, (cssHeight * safeDpr) / baseH)
+      : 1;
+  const maxScale = Math.min(MAX_DYNAMIC_WIDTH / baseW, MAX_DYNAMIC_HEIGHT / baseH);
+  const scale = Math.max(1, Math.min(rawScale, maxScale));
+  const w = Math.max(baseW, Math.min(MAX_DYNAMIC_WIDTH, Math.round(baseW * scale)));
+  const h = Math.max(baseH, Math.min(MAX_DYNAMIC_HEIGHT, Math.round(baseH * scale)));
+  return [w, h];
+}
+
+function downscaleRgbNearest(
+  src: Uint8Array,
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+): Uint8Array {
+  const dst = new Uint8Array(dstW * dstH * 3);
+  for (let y = 0; y < dstH; y++) {
+    const sy = Math.min(srcH - 1, Math.floor(((y + 0.5) * srcH) / dstH));
+    for (let x = 0; x < dstW; x++) {
+      const sx = Math.min(srcW - 1, Math.floor(((x + 0.5) * srcW) / dstW));
+      const si = (sy * srcW + sx) * 3;
+      const di = (y * dstW + x) * 3;
+      dst[di] = src[si];
+      dst[di + 1] = src[si + 1];
+      dst[di + 2] = src[si + 2];
+    }
+  }
+  return dst;
+}
+
+/**
  * Снимает свежие пиксели с WebGL2 / WebGL / 2D-канваса и конвертирует RGBA -> RGB (без альфы).
+ * Если `canvas` крупнее целевого `targetWidth × targetHeight` (например, HiDPI/2K при `Snap`),
+ * даунскейлит кадр через временный 2D-канвас обратно в `targetWidth × targetHeight` (960×540).
  * Вызывать синхронно сразу после `game.render(alpha)`!
  */
-export function captureCanvasRgb(canvas: HTMLCanvasElement): Uint8Array {
+export function captureCanvasRgb(
+  canvas: HTMLCanvasElement,
+  targetWidth = canvas.width,
+  targetHeight = canvas.height,
+): Uint8Array {
   const width = canvas.width;
   const height = canvas.height;
+
+  if (width !== targetWidth || height !== targetHeight) {
+    const tmp = document.createElement('canvas');
+    tmp.width = targetWidth;
+    tmp.height = targetHeight;
+    const tmpCtx = tmp.getContext('2d');
+    if (tmpCtx) {
+      tmpCtx.fillStyle = '#000';
+      tmpCtx.fillRect(0, 0, targetWidth, targetHeight);
+      tmpCtx.imageSmoothingEnabled = true;
+      tmpCtx.imageSmoothingQuality = 'high';
+      tmpCtx.drawImage(canvas, 0, 0, targetWidth, targetHeight);
+      const img = tmpCtx.getImageData(0, 0, targetWidth, targetHeight);
+      const rgba = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+      return rgbaToRgb(rgba, targetWidth, targetHeight, false);
+    }
+    const fullRgb = captureCanvasRgb(canvas, width, height);
+    return downscaleRgbNearest(fullRgb, width, height, targetWidth, targetHeight);
+  }
 
   const gl =
     (canvas.getContext('webgl2') as WebGL2RenderingContext | null) ??
@@ -639,6 +712,41 @@ export async function bootCartridge(
 
   // Первый рендер — живая сцена сразу видна под меню и готова к Snap
   let lastAlpha = 0;
+
+  // Opt-in авторазрешение канваса (до 2560x1440) для игр, реализующих game.resize(w, h)
+  const syncCanvasSize = (forceNotify: boolean, shouldRender: boolean): void => {
+    if (!game.resize) return;
+    let cssW = canvas.clientWidth;
+    let cssH = canvas.clientHeight;
+    if (cssW <= 0 || cssH <= 0) {
+      const vw = window.innerWidth || width;
+      const vh = window.innerHeight || height;
+      if (vw / vh > width / height) {
+        cssH = vh;
+        cssW = vh * (width / height);
+      } else {
+        cssW = vw;
+        cssH = vw * (height / width);
+      }
+    }
+    const [nextW, nextH] = computeBackingSize(
+      cssW,
+      cssH,
+      window.devicePixelRatio || 1,
+      width,
+      height,
+    );
+    const changed = nextW !== canvas.width || nextH !== canvas.height;
+    if (!changed && !forceNotify) return;
+    if (changed) {
+      canvas.width = nextW;
+      canvas.height = nextH;
+    }
+    game.resize(nextW, nextH);
+    if (shouldRender) game.render(lastAlpha);
+  };
+
+  syncCanvasSize(true, false);
   game.render(lastAlpha);
   syncStatusOverlay();
   syncTouchUi();
@@ -754,10 +862,10 @@ export async function bootCartridge(
     snapButton.disabled = true;
     snapButton.textContent = 'Saving...';
     try {
-      // Синхронный рендер прямо перед readPixels гарантирует чистый непустой <canvas>
+      // Синхронный рендер прямо перед захватом; при HiDPI/2K даунскейлим в meta.resolution (960x540)
       game.render(lastAlpha);
       const capture = options?.captureRgb ?? captureCanvasRgb;
-      const rgb = capture(canvas);
+      const rgb = capture(canvas, width, height);
       const state = game.serializeState();
       const engineJs =
         document.getElementById(PNG_ENGINE_ELEMENT_ID)?.textContent ?? cachedEngineJs;
@@ -945,6 +1053,20 @@ export async function bootCartridge(
     }
   }
 
+  const onWindowResize = (): void => {
+    syncCanvasSize(false, true);
+  };
+  let resizeObserver: ResizeObserver | null = null;
+  if (game.resize) {
+    window.addEventListener('resize', onWindowResize);
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        syncCanvasSize(false, true);
+      });
+      resizeObserver.observe(canvas);
+    }
+  }
+
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onBlur);
@@ -983,6 +1105,11 @@ export async function bootCartridge(
     }
     releaseAllTouchButtons();
     for (const off of touchBtnCleanups) off();
+    if (game.resize) {
+      window.removeEventListener('resize', onWindowResize);
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+    }
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', onBlur);

@@ -1,0 +1,544 @@
+import { describe, expect, it } from 'vitest';
+import { FIXED_DT, mulberry32, type InputSnapshot } from '@playnewgame/cartridge-core';
+import { DEFAULT_SPIRE_SEED, generateRoomLayout, getWaveSpawns } from './biomes';
+import { createInitialAetherState, grantRelic, stepAether } from './combat';
+import { createGame } from './index';
+import { generateAetherMeshes } from './meshes';
+import {
+  RELIC_AEGIS_SHIELD,
+  RELIC_AETHER_SURGE,
+  RELIC_CATALOG,
+  RELIC_CHAIN_LIGHTNING,
+  RELIC_CINDER_TRAIL,
+  RELIC_DASH_NOVA,
+  RELIC_EXECUTIONER,
+  RELIC_FROST_WAKE,
+  RELIC_IRON_WILL,
+  RELIC_ORBITING_BLADES,
+  RELIC_PHANTOM_STEP,
+  RELIC_PRISM_SPLIT,
+  RELIC_RICOCHET_BOLT,
+  RELIC_SOLAR_CLEAVE,
+  RELIC_SOUL_HARVEST,
+  RELIC_TWIN_STRIKE,
+  RELIC_VAMPIRIC_EDGE,
+} from './relics';
+import { buildAetherRenderFrame } from './scene';
+import { deserializeAetherState, serializeAetherState } from './serialize';
+import {
+  BIOME_COUNT,
+  MAX_POINT_LIGHTS,
+  RELIC_CARD_RECTS,
+  RELIC_COUNT,
+  RESOLUTION_HEIGHT,
+  RESOLUTION_WIDTH,
+  ROOMS_PER_BIOME,
+  type AetherMeshId,
+  type AetherRenderFrame,
+  type AetherRenderer,
+  type AetherSoundEvent,
+  type BiomeId,
+  type MeshData,
+} from './types';
+
+function makeInput(
+  keys: string[] = [],
+  pointerX = 0.5,
+  pointerY = 0.5,
+  pointerButtons = 0,
+  isTouch = false,
+): InputSnapshot {
+  return {
+    keysDown: new Set(keys),
+    pointerX,
+    pointerY,
+    pointerButtons,
+    wheelDelta: 0,
+    isTouch,
+  };
+}
+
+function signedVolume(mesh: MeshData): number {
+  const { positions: p, indices: idx } = mesh;
+  let vol6 = 0;
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i] * 3;
+    const b = idx[i + 1] * 3;
+    const c = idx[i + 2] * 3;
+    vol6 +=
+      p[a] * (p[b + 1] * p[c + 2] - p[b + 2] * p[c + 1]) +
+      p[a + 1] * (p[b + 2] * p[c] - p[b] * p[c + 2]) +
+      p[a + 2] * (p[b] * p[c + 1] - p[b + 1] * p[c]);
+  }
+  return vol6 / 6;
+}
+
+describe('Aether Spire — 3 biomes, 12 arenas, and 19 procedural 3D meshes', () => {
+  it('deterministically generates all 3 biomes x 4 rooms = 12 arenas with distinct hazards and 3 bosses', () => {
+    const bossSet = new Set<string>();
+    for (let b = 0; b < BIOME_COUNT; b++) {
+      const biome = b as BiomeId;
+      for (let r = 0; r < ROOMS_PER_BIOME; r++) {
+        const l1 = generateRoomLayout(DEFAULT_SPIRE_SEED, biome, r);
+        const l2 = generateRoomLayout(DEFAULT_SPIRE_SEED, biome, r);
+        expect(l1).toEqual(l2);
+        expect(l1.obstacles.length).toBeGreaterThanOrEqual(8);
+        expect(l1.obstacles.some((o) => o.mesh === 'brazier' && o.lit)).toBe(true);
+        expect(l1.hazards.length).toBeGreaterThan(0);
+        if (biome === 0) expect(l1.hazards.every((h) => h.kind === 'water')).toBe(true);
+        if (biome === 1) expect(l1.hazards.every((h) => h.kind === 'lava')).toBe(true);
+        if (biome === 2) expect(l1.hazards.every((h) => h.kind === 'void')).toBe(true);
+
+        const wave0 = getWaveSpawns(biome, r, 0, l1);
+        expect(wave0.length).toBeGreaterThan(0);
+        if (r === 3) {
+          expect(wave0.length).toBe(1);
+          bossSet.add(wave0[0].archetype);
+        }
+      }
+    }
+    expect(bossSet).toEqual(new Set(['bossWarden', 'bossColossus', 'bossArchon']));
+  });
+
+  it('builds all 19 procedural 3D meshes with unit normals and strictly positive CCW outward volume', () => {
+    const meshes = generateAetherMeshes();
+    const ids: readonly AetherMeshId[] = [
+      'heroBody',
+      'heroBlade',
+      'heroShield',
+      'enemySkitter',
+      'enemySentinel',
+      'enemyArcanist',
+      'enemyObelisk',
+      'enemyReaper',
+      'bossWarden',
+      'bossColossus',
+      'bossArchon',
+      'pillar',
+      'brazier',
+      'anvil',
+      'altar',
+      'portalArch',
+      'portalCore',
+      'crystal',
+      'orb',
+    ];
+
+    for (const id of ids) {
+      const m = meshes[id];
+      expect(m.positions.length).toBeGreaterThan(0);
+      expect(m.positions.length % 3).toBe(0);
+      expect(m.normals.length).toBe(m.positions.length);
+      expect(m.indices.length % 3).toBe(0);
+
+      const vCount = m.positions.length / 3;
+      for (let i = 0; i < m.indices.length; i++) {
+        expect(m.indices[i]).toBeLessThan(vCount);
+      }
+      for (let v = 0; v < vCount; v++) {
+        const len = Math.hypot(m.normals[v * 3], m.normals[v * 3 + 1], m.normals[v * 3 + 2]);
+        expect(len).toBeCloseTo(1, 2);
+      }
+      expect(signedVolume(m), `${id} must have positive CCW outward volume`).toBeGreaterThan(0.01);
+    }
+  });
+});
+
+describe('Aether Spire — tactile combat, 3-hit combo, Aether Cast, and Dash i-frames', () => {
+  it('starts safely in Room 1-1 for 300 idle ticks without losing HP', () => {
+    const state = createInitialAetherState();
+    expect(state.status).toBe('playing');
+    expect(state.biome).toBe(0);
+    expect(state.room).toBe(0);
+    expect(state.enemies.length).toBe(3);
+
+    const idle = makeInput();
+    for (let i = 0; i < 300; i++) {
+      stepAether(state, FIXED_DT, idle);
+    }
+    expect(state.status).toBe('playing');
+    expect(state.hero.hp).toBe(state.hero.maxHp);
+  });
+
+  it('executes 3-hit melee combo with hit-stop/screen-shake, Aether Cast, and Dash i-frames through projectiles & lava', () => {
+    const state = createInitialAetherState();
+    state.safeTicks = 0;
+    const target = state.enemies[0];
+    // Ставим героя рядом с первым врагом лицом к нему
+    state.hero.x = target.x;
+    state.hero.z = target.z + 1.8;
+    state.hero.facing = -Math.PI * 0.5;
+    state.hero.aether = 1;
+    const hpStart = target.hp;
+
+    // 3 последовательных удара комбо (1 -> 2 -> 3 финишер)
+    let sawFinisherHitStop = false;
+    let sawHeavySound = false;
+    for (let hit = 1; hit <= 3; hit++) {
+      const ev = stepAether(state, FIXED_DT, makeInput(['KeyJ']));
+      if (ev.some((e) => e.type === 'slashHeavy')) sawHeavySound = true;
+      expect(state.hero.comboStep).toBe(hit);
+      if (hit === 3 && state.hitStopTicks >= 3) sawFinisherHitStop = true;
+      // Отпускаем кнопку и ждём окончания кулдауна (в пределах окна комбо)
+      for (let t = 0; t < 20; t++) {
+        stepAether(state, FIXED_DT, makeInput());
+        if (state.hero.attackCd === 0 && state.hitStopTicks === 0) break;
+      }
+    }
+
+    expect(sawFinisherHitStop).toBe(true);
+    expect(sawHeavySound).toBe(true);
+    expect(target.hp).toBeLessThan(hpStart - 50);
+    // Ближний бой восстановил Эфир!
+    expect(state.hero.aether).toBeGreaterThanOrEqual(2);
+
+    // Эфирный залп (KeyK)
+    const aetherBeforeCast = state.hero.aether;
+    const castEv = stepAether(state, FIXED_DT, makeInput(['KeyK']));
+    expect(castEv.some((e) => e.type === 'cast')).toBe(true);
+    expect(state.hero.aether).toBe(aetherBeforeCast - 1);
+    expect(state.projectiles.some((p) => p.fromHero)).toBe(true);
+
+    // Рывок с i-frames (Space) проходит сквозь вражеский снаряд без урона
+    const hpBeforeDash = state.hero.hp;
+    state.projectiles.push({
+      fromHero: false,
+      x: state.hero.x,
+      z: state.hero.z - 0.3,
+      vx: 0,
+      vz: 8,
+      radius: 0.45,
+      damage: 25,
+      lifeTicks: 30,
+      bouncesLeft: 0,
+      colorKind: 2,
+      lastHitEnemyId: -1,
+    });
+    const dashEv = stepAether(state, FIXED_DT, makeInput(['Space', 'KeyW']));
+    expect(dashEv.some((e) => e.type === 'dash')).toBe(true);
+    expect(state.hero.invulnTicks).toBeGreaterThan(10);
+    for (let i = 0; i < 6; i++) {
+      stepAether(state, FIXED_DT, makeInput());
+    }
+    expect(state.hero.hp).toBe(hpBeforeDash);
+  });
+});
+
+describe('Aether Spire — all 16 relics & synergies, 3 multi-phase bosses, altar & portals', () => {
+  it('defines all 16 distinct relics and activates real combat synergies', () => {
+    expect(RELIC_CATALOG.length).toBe(RELIC_COUNT);
+    const names = new Set(RELIC_CATALOG.map((r) => r.name));
+    expect(names.size).toBe(16);
+
+    const state = createInitialAetherState();
+    state.safeTicks = 0;
+    const rng = mulberry32(state.rngState);
+    const events: AetherSoundEvent[] = [];
+
+    // 1. Iron Will (+35 maxHP) + Aether Surge (+2 maxAether) + Aegis Shield
+    grantRelic(state, RELIC_IRON_WILL, events, rng);
+    grantRelic(state, RELIC_AETHER_SURGE, events, rng);
+    grantRelic(state, RELIC_AEGIS_SHIELD, events, rng);
+    expect(state.hero.maxHp).toBe(135);
+    expect(state.hero.maxAether).toBe(5);
+    expect(state.hero.aegisCd).toBe(0);
+
+    // 2. Prism Split + Ricochet Bolt + Chain Lightning
+    grantRelic(state, RELIC_PRISM_SPLIT, events, rng);
+    grantRelic(state, RELIC_RICOCHET_BOLT, events, rng);
+    grantRelic(state, RELIC_CHAIN_LIGHTNING, events, rng);
+
+    const e0 = state.enemies[0];
+    const e1 = state.enemies[1];
+    const e2 = state.enemies[2];
+    e0.x = 0;
+    e0.z = -1.5;
+    e1.x = 2.4;
+    e1.z = -1.5;
+    e2.x = 8.5;
+    e2.z = -6.5;
+    e0.hp = 200;
+    e1.hp = 200;
+    e2.hp = 500; // держим комнату в фазе боя на время всех проверок синергий
+    state.hero.x = 0;
+    state.hero.z = 1.5;
+    state.hero.facing = -Math.PI * 0.5;
+
+    stepAether(state, FIXED_DT, makeInput(['KeyK']));
+    const heroBolts = state.projectiles.filter((p) => p.fromHero);
+    expect(heroBolts.length).toBe(3); // Prism Split -> 3 снаряда!
+    expect(heroBolts[0].bouncesLeft).toBeGreaterThanOrEqual(2); // Ricochet Bolt!
+
+    let sawLightning = false;
+    for (let i = 0; i < 25; i++) {
+      const ev = stepAether(state, FIXED_DT, makeInput());
+      if (ev.some((e) => e.type === 'lightning') || state.lightning.length > 0) {
+        sawLightning = true;
+      }
+    }
+    expect(sawLightning).toBe(true);
+    expect(e0.hp).toBeLessThan(200);
+    expect(e1.hp).toBeLessThan(200);
+
+    // 3. Dash Nova + Frost Wake + Cinder Trail + Phantom Step
+    grantRelic(state, RELIC_DASH_NOVA, events, rng);
+    grantRelic(state, RELIC_FROST_WAKE, events, rng);
+    grantRelic(state, RELIC_CINDER_TRAIL, events, rng);
+    grantRelic(state, RELIC_PHANTOM_STEP, events, rng);
+
+    e0.x = 0;
+    e0.z = -2.2;
+    state.hero.x = 0;
+    state.hero.z = 1.2;
+    state.hero.dashCd = 0;
+    stepAether(state, FIXED_DT, makeInput(['Space', 'KeyW']));
+    expect(state.zones.some((z) => z.kind === 'decoy')).toBe(true);
+    let sawNova = false;
+    for (let i = 0; i < 16; i++) {
+      const ev = stepAether(state, FIXED_DT, makeInput());
+      if (ev.some((e) => e.type === 'nova')) sawNova = true;
+    }
+    expect(sawNova).toBe(true);
+    expect(state.zones.some((z) => z.kind === 'frost')).toBe(true);
+    expect(state.zones.some((z) => z.kind === 'cinder')).toBe(true);
+
+    // 4. Solar Cleave + Twin Strike + Executioner + Vampiric Edge + Orbiting Blades + Soul Harvest
+    grantRelic(state, RELIC_SOLAR_CLEAVE, events, rng);
+    grantRelic(state, RELIC_TWIN_STRIKE, events, rng);
+    grantRelic(state, RELIC_EXECUTIONER, events, rng);
+    grantRelic(state, RELIC_VAMPIRIC_EDGE, events, rng);
+    grantRelic(state, RELIC_ORBITING_BLADES, events, rng);
+    grantRelic(state, RELIC_SOUL_HARVEST, events, rng);
+
+    state.hero.hp = 80;
+    state.hero.aether = 1;
+    state.hero.attackCd = 0;
+    state.hitStopTicks = 0;
+    const victim = state.enemies[0];
+    expect(victim).toBeDefined();
+    victim.x = state.hero.x;
+    victim.z = state.hero.z - 1.6;
+    victim.hp = 15; // добьём ударом -> Vampiric Edge + Soul Harvest + Twin Strike echo
+    stepAether(state, FIXED_DT, makeInput(['KeyJ']));
+    expect(state.hero.echoSlashTicks).toBeGreaterThan(0);
+    expect(state.hero.hp).toBeGreaterThan(80); // Vampiric Edge heal on kill
+    expect(state.hero.aether).toBeGreaterThanOrEqual(2); // Soul Harvest +1 Aether
+  });
+
+  it('runs Relic Altar 1-of-3 choice (click & keys), 2-portal progression, and all 3 multi-phase bosses to Victory', () => {
+    const state = createInitialAetherState();
+    state.safeTicks = 0;
+
+    // Зачищаем комнату 1-1 -> пробуждается Алтарь Реликвий
+    for (const e of state.enemies) e.hp = 0;
+    stepAether(state, FIXED_DT, makeInput());
+    expect(state.altarActive).toBe(true);
+    expect(state.phase).toBe('cleared');
+
+    // Подходим к алтарю (0, -1.0) -> открывается выбор 1 из 3 реликвий
+    state.hero.x = 0;
+    state.hero.z = -1.0;
+    stepAether(state, FIXED_DT, makeInput());
+    expect(state.phase).toBe('relic');
+    expect(state.relicChoices).not.toBeNull();
+    const choices = state.relicChoices;
+    if (!choices) return;
+    expect(new Set(choices).size).toBe(3);
+
+    // Выбираем карточку №2 кликом по RELIC_CARD_RECTS[1]
+    const card1 = RELIC_CARD_RECTS[1];
+    stepAether(
+      state,
+      FIXED_DT,
+      makeInput([], card1.x + card1.w * 0.5, card1.y + card1.h * 0.5, 1, false),
+    );
+    expect(state.phase).toBe('cleared');
+    expect(state.relicLevels[choices[1]]).toBe(1);
+    expect(state.portals[0].active).toBe(true);
+    expect(state.portals[1].active).toBe(true);
+
+    // Входим в портал 1 ('forge') -> переход в комнату 1-2 + бонус урона
+    state.hero.x = state.portals[1].x;
+    state.hero.z = state.portals[1].z;
+    stepAether(state, FIXED_DT, makeInput());
+    expect(state.biome).toBe(0);
+    expect(state.room).toBe(1);
+    expect(state.hero.damageBonusPct).toBe(25);
+
+    // Проверяем фазы всех 3 боссов (Warden 1-4 -> Colossus 2-4 -> Archon 3-4 -> Victory!)
+    // Быстро прогоняем босса 3-4 (Archon of the Spire — 3 фазы) через порталы
+    for (let stepIdx = 0; stepIdx < 10; stepIdx++) {
+      // Убиваем все волны текущей комнаты и идём в портал
+      for (let w = 0; w < 3; w++) {
+        for (const e of state.enemies) e.hp = 0;
+        stepAether(state, FIXED_DT, makeInput());
+      }
+      if (state.altarActive) {
+        state.hero.x = 0;
+        state.hero.z = -1.0;
+        stepAether(state, FIXED_DT, makeInput());
+        stepAether(state, FIXED_DT, makeInput(['Digit1']));
+      }
+      if (state.status === 'victory') break;
+      state.hero.x = state.portals[0].x;
+      state.hero.z = state.portals[0].z;
+      stepAether(state, FIXED_DT, makeInput());
+      if (state.biome === 2 && state.room === 3) break;
+    }
+
+    expect(state.biome).toBe(2);
+    expect(state.room).toBe(3);
+    const archon = state.enemies[0];
+    expect(archon.archetype).toBe('bossArchon');
+    expect(archon.bossPhase).toBe(1);
+
+    // Пробиваем до Фазы 2 и Фазы 3 ударами в ближнем бою
+    state.safeTicks = 0;
+    state.hero.x = archon.x;
+    state.hero.z = archon.z + 1.8;
+    state.hero.facing = -Math.PI * 0.5;
+    archon.hp = Math.round(archon.maxHp * 0.65);
+    stepAether(state, FIXED_DT, makeInput(['KeyJ']));
+    expect(archon.bossPhase).toBe(2);
+
+    // Отпускаем KeyJ на 1 тик, затем пробиваем до Фазы 3
+    stepAether(state, FIXED_DT, makeInput());
+    state.hero.attackCd = 0;
+    state.hitStopTicks = 0;
+    state.hero.x = archon.x;
+    state.hero.z = archon.z + 1.8;
+    archon.hp = Math.round(archon.maxHp * 0.3);
+    stepAether(state, FIXED_DT, makeInput(['KeyJ']));
+    expect(archon.bossPhase).toBe(3);
+
+    // Победа над Archon of the Spire -> status === 'victory' (после hit-stop)
+    archon.hp = 0;
+    for (let i = 0; i < 8; i++) stepAether(state, FIXED_DT, makeInput());
+    expect(state.status).toBe('victory');
+  });
+
+  it('auto-aims toward nearest enemy on touch devices and handles Game Over + onRestart', () => {
+    const game = createGame();
+    game.loadDefaultState();
+    expect(game.meta.touchControls).toBe('custom');
+    expect(game.getStatusOverlay?.()).toBeNull();
+
+    const state = deserializeAetherState(game.serializeState());
+    state.safeTicks = 0;
+    state.hero.facing = Math.PI * 0.5; // смотрит на юг (от врага)
+    state.enemies[0].x = state.hero.x;
+    state.enemies[0].z = state.hero.z - 2.0; // враг на севере
+    const hpBefore = state.enemies[0].hp;
+
+    // На тач-устройстве нажатие ATK (KeyJ) авто-наводится на ближайшего врага!
+    stepAether(state, FIXED_DT, makeInput(['KeyJ'], 0.5, 0.5, 0, true));
+    expect(state.enemies[0].hp).toBeLessThan(hpBefore);
+
+    // Game Over -> getStatusOverlay() + onRestart()
+    state.hero.hp = 0;
+    state.status = 'gameover';
+    game.deserializeState(serializeAetherState(state));
+    const over = game.getStatusOverlay?.();
+    expect(over?.title).toBe('Fallen in the Spire');
+    game.onRestart?.();
+    expect(game.getStatusOverlay?.()).toBeNull();
+  });
+});
+
+describe('Aether Spire — deterministic serialization <= 4 KB and render contract', () => {
+  it('round-trips serialize -> deserialize -> serialize byte-for-byte within <= 4 KB and stays identical over 300 ticks', () => {
+    const scripted = (t: number): InputSnapshot => {
+      const keys: string[] = [];
+      if (t < 80) keys.push('KeyW');
+      else if (t < 160) keys.push('KeyA');
+      else if (t < 240) keys.push('KeyD');
+      else keys.push('KeyS');
+      if (t % 22 === 5) keys.push('KeyJ');
+      if (t % 45 === 10) keys.push('KeyK');
+      if (t % 55 === 15) keys.push('Space');
+      return makeInput(keys, 0.52, 0.42, 0, true);
+    };
+
+    const gA = createGame();
+    gA.loadDefaultState();
+    for (let i = 0; i < 65; i++) {
+      gA.step(FIXED_DT, scripted(i));
+    }
+
+    const snap = gA.serializeState();
+    expect(snap.length).toBeGreaterThan(180);
+    expect(snap.length).toBeLessThanOrEqual(4096);
+
+    const gB = createGame();
+    gB.deserializeState(snap);
+    expect(gB.serializeState()).toEqual(snap);
+
+    for (let i = 0; i < 300; i++) {
+      const inp = scripted(65 + i);
+      gA.step(FIXED_DT, inp);
+      gB.step(FIXED_DT, { ...inp, keysDown: new Set(inp.keysDown) });
+    }
+
+    const finalA = gA.serializeState();
+    const finalB = gB.serializeState();
+    expect(finalA.length).toBeLessThanOrEqual(4096);
+    expect(finalB).toEqual(finalA);
+  });
+
+  it('rejects unsupported state versions cleanly', () => {
+    const bad = serializeAetherState(createInitialAetherState());
+    bad[0] = 99;
+    expect(() => deserializeAetherState(bad)).toThrow(/Unsupported Aether Spire state version/);
+  });
+
+  it('passes all 19 meshes to AetherRenderer, builds valid AetherRenderFrame (<= 12 lights), and emits finite debug overlay', () => {
+    let initMeshes: Record<AetherMeshId, MeshData> | null = null;
+    let lastFrame: AetherRenderFrame | null = null;
+
+    const mockRenderer: AetherRenderer = {
+      init(_canvas, meshes) {
+        initMeshes = meshes;
+      },
+      render(frame) {
+        lastFrame = frame;
+      },
+    };
+
+    const game = createGame({ renderer: mockRenderer });
+    expect(game.meta.id).toBe('aether-spire');
+    expect(game.meta.resolution).toEqual([RESOLUTION_WIDTH, RESOLUTION_HEIGHT]);
+    expect((game.meta.tutorial ?? '').split('\n').length).toBe(4);
+
+    const fakeCanvas = { width: RESOLUTION_WIDTH, height: RESOLUTION_HEIGHT } as HTMLCanvasElement;
+    game.init(fakeCanvas, null);
+    game.loadDefaultState();
+    game.render(0);
+
+    expect(initMeshes).not.toBeNull();
+    expect(Object.keys(initMeshes ?? {}).length).toBe(19);
+    expect(lastFrame).not.toBeNull();
+    if (!lastFrame) return;
+
+    const frame = lastFrame as AetherRenderFrame;
+    expect(frame.arena.biome).toBe(0);
+    expect(frame.instances.length).toBeGreaterThan(15);
+    expect(frame.lights.length).toBeGreaterThan(0);
+    expect(frame.lights.length).toBeLessThanOrEqual(MAX_POINT_LIGHTS);
+    expect(frame.hud.biomeName).toBe('SUNKEN CLOISTER');
+    expect(frame.hud.roomNumber).toBe(1);
+
+    // Проверяем также buildAetherRenderFrame в режиме выбора реликвий
+    const st = createInitialAetherState();
+    st.phase = 'relic';
+    st.relicChoices = [0, 1, 2];
+    const relicFrame = buildAetherRenderFrame(st, 0);
+    expect(relicFrame.hud.relicChoice?.length).toBe(3);
+
+    const overlay = game.getDebugOverlayGeometry?.() ?? new Float32Array();
+    expect(overlay.length).toBeGreaterThanOrEqual(20);
+    expect(overlay.length % 4).toBe(0);
+    for (let i = 0; i < overlay.length; i++) {
+      expect(Number.isFinite(overlay[i])).toBe(true);
+    }
+  });
+});

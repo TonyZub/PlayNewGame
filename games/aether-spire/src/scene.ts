@@ -320,7 +320,7 @@ export function buildAetherRenderFrame(state: AetherState, alpha: number): Aethe
     state.shakeMag > 0.005 ? Math.cos(state.tick * 2.3 + 1.1) * state.shakeMag * 0.36 : 0;
 
   const instances: AetherMeshInstance[] = [];
-  const lights: AetherPointLight[] = [];
+  const candidateLights: Array<{ light: AetherPointLight; score: number }> = [];
   const telegraphs: AetherTelegraph[] = [];
   const worldBars: AetherWorldBar[] = [];
   const portalHints: AetherPortalHint[] = [];
@@ -332,9 +332,15 @@ export function buildAetherRenderFrame(state: AetherState, alpha: number): Aethe
     color: RgbTuple,
     radius: number,
     intensity: number,
+    priorityBoost = 0,
   ): void => {
-    if (lights.length >= MAX_POINT_LIGHTS) return;
-    lights.push({ x, y, z, r: color[0], g: color[1], b: color[2], radius, intensity });
+    const dSq = (x - camX) * (x - camX) + (z - camZ) * (z - camZ);
+    // Отсекаем далёкие огни в противоположном конце длинной проходной локации
+    if (priorityBoost <= 0 && dSq > 28 * 28) return;
+    candidateLights.push({
+      light: { x, y, z, r: color[0], g: color[1], b: color[2], radius, intensity },
+      score: dSq - priorityBoost,
+    });
   };
 
   // 1. Герой: динамический свет + корпус + меч + щит Aegis + орбитальные клинки
@@ -402,6 +408,7 @@ export function buildAetherRenderFrame(state: AetherState, alpha: number): Aethe
     solarActive ? [1.0, 0.65, 0.28] : [0.34, 0.88, 1.0],
     7.8,
     h.dashTicks > 0 ? 2.1 : 1.35,
+    10000,
   );
 
   // Вращающиеся орбитальные клинки (реликвия Orbiting Blades)
@@ -487,7 +494,7 @@ export function buildAetherRenderFrame(state: AetherState, alpha: number): Aethe
       chill: 0,
       castShadow: false,
     });
-    addLight(ax, 2.5, az, [0.25, 0.96, 1.0], 9.0, 2.0);
+    addLight(ax, 2.5, az, [0.25, 0.96, 1.0], 9.0, 2.0, 400);
     telegraphs.push({
       kind: 'ring',
       x: ax,
@@ -533,7 +540,7 @@ export function buildAetherRenderFrame(state: AetherState, alpha: number): Aethe
         chill: 0,
         castShadow: false,
       });
-      addLight(p.x, 2.1, p.z + 0.8, pCol, 7.8, 1.8);
+      addLight(p.x, 2.1, p.z + 0.8, pCol, 7.8, 1.8, 300);
       telegraphs.push({
         kind: 'circle',
         x: p.x,
@@ -588,9 +595,9 @@ export function buildAetherRenderFrame(state: AetherState, alpha: number): Aethe
         phase: e.bossPhase,
         maxPhase: cfg.bossPhases,
       };
-      addLight(ex, 2.8, ez, cfg.accentColor, 10.5, 1.9 + (e.bossPhase - 1) * 0.4);
+      addLight(ex, 2.8, ez, cfg.accentColor, 10.5, 1.9 + (e.bossPhase - 1) * 0.4, 500);
     } else if (e.isElite) {
-      addLight(ex, 2.0, ez, [1.0, 0.72, 0.2], 5.8, 1.2);
+      addLight(ex, 2.0, ez, [1.0, 0.72, 0.2], 5.8, 1.2, 80);
     }
 
     if (!e.isBoss && (e.hp < e.maxHp || e.isElite)) {
@@ -727,6 +734,14 @@ export function buildAetherRenderFrame(state: AetherState, alpha: number): Aethe
     emissive: p.emissive,
   }));
 
+  // Выбираем до 12 самых близких и приоритетных источников света вокруг камеры
+  candidateLights.sort((a, b) => a.score - b.score);
+  const lights: AetherPointLight[] = [];
+  const lightCount = Math.min(MAX_POINT_LIGHTS, candidateLights.length);
+  for (let i = 0; i < lightCount; i++) {
+    lights.push(candidateLights[i].light);
+  }
+
   const dashReady = h.dashCd === 0 ? 1 : Math.max(0, 1 - h.dashCd / 32);
   const relicChoice =
     state.phase === 'relic' && state.relicChoices
@@ -748,6 +763,8 @@ export function buildAetherRenderFrame(state: AetherState, alpha: number): Aethe
       room: state.room,
       halfW: layout.halfW,
       halfD: layout.halfD,
+      segments: layout.segments,
+      runeCenter: layout.runeCenter,
       hazards: layout.hazards,
       roomCleared: state.phase === 'cleared',
       transitionFlash: Math.min(1, Math.max(0, state.transitionFlash)),
@@ -825,13 +842,14 @@ export function buildAetherDebugOverlayGeometry(state: AetherState): Float32Arra
     segs.push(s0[0], s0[1], s1[0], s1[1]);
   };
 
-  // Контур арены
-  const hw = layout.halfW;
-  const hd = layout.halfD;
-  push3D([-hw, 0.05, -hd], [hw, 0.05, -hd]);
-  push3D([hw, 0.05, -hd], [hw, 0.05, hd]);
-  push3D([hw, 0.05, hd], [-hw, 0.05, hd]);
-  push3D([-hw, 0.05, hd], [-hw, 0.05, -hd]);
+  // Контуры всех сегментов пола локации
+  for (let i = 0; i < layout.segments.length; i++) {
+    const s = layout.segments[i];
+    push3D([s.x - s.hw, 0.05, s.z - s.hd], [s.x + s.hw, 0.05, s.z - s.hd]);
+    push3D([s.x + s.hw, 0.05, s.z - s.hd], [s.x + s.hw, 0.05, s.z + s.hd]);
+    push3D([s.x + s.hw, 0.05, s.z + s.hd], [s.x - s.hw, 0.05, s.z + s.hd]);
+    push3D([s.x - s.hw, 0.05, s.z + s.hd], [s.x - s.hw, 0.05, s.z - s.hd]);
+  }
 
   // Герой и вектор взгляда
   const h = state.hero;

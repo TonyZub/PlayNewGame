@@ -1,8 +1,10 @@
 /**
- * Детерминированная генерация 3 биомов × 4 комнат = 12 арен Aether Spire:
- *  - Биом 0: Sunken Cloister (руины, колонны, водные рвы) + Босс 1-4 Warden of Tides
- *  - Биом 1: Obsidian Forge (базальт, каналы лавы, наковальни-укрытия) + Босс 2-4 Cinder Colossus
- *  - Биом 2: Astral Sanctum (белый мрамор, золото, фиолетовый эфир) + Босс 3-4 Archon of the Spire
+ * Детерминированная генерация 3 биомов × 4 локаций = 12 уровней Aether Spire:
+ *  - Обычные уровни (1-1..1-3, 2-1..2-3, 3-1..3-3): вытянутые проходные подземелья из 5–6
+ *    соединённых прямоугольных сегментов (стартовая площадка -> мост/коридор -> зал -> галерея -> алтарь/порталы)
+ *    с тактическими группами врагов вдоль маршрута;
+ *  - Босс-уровни (1-4, 2-4, 3-4): классические грандиозные арены (1 сегмент).
+ *  - Комната 1-1: разгруженная атмосферная стартовая площадка у входа на мост с тёмной водой по краям.
  */
 
 import { mulberry32 } from '@playnewgame/cartridge-core';
@@ -11,6 +13,8 @@ import type {
   ArenaObstacle,
   BiomeId,
   EnemyArchetype,
+  FloorSegment,
+  HazardKind,
   PortalReward,
   RgbTuple,
   RoomLayout,
@@ -77,160 +81,371 @@ export function getBiomeConfig(biome: BiomeId): BiomeConfig {
   return BIOMES[biome];
 }
 
+function biomeHazardKind(biome: BiomeId): HazardKind {
+  return biome === 0 ? 'water' : biome === 1 ? 'lava' : 'void';
+}
+
+/** Проверяет, лежит ли точка `(x, z)` с отступом `margin` внутри объединения сегментов пола. */
+export function isInsideFloorSegments(
+  x: number,
+  z: number,
+  margin: number,
+  segments: readonly FloorSegment[],
+): boolean {
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    const hw = Math.max(0.2, s.hw - margin);
+    const hd = Math.max(0.2, s.hd - margin);
+    if (Math.abs(x - s.x) <= hw && Math.abs(z - s.z) <= hd) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Проецирует точку `(x, z)` на ближайшую валидную точку внутри объединения сегментов пола. */
+export function clampToFloorSegments(
+  x: number,
+  z: number,
+  margin: number,
+  segments: readonly FloorSegment[],
+): [number, number] {
+  let bestX = x;
+  let bestZ = z;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    const hw = Math.max(0.2, s.hw - margin);
+    const hd = Math.max(0.2, s.hd - margin);
+    const cx = x < s.x - hw ? s.x - hw : x > s.x + hw ? s.x + hw : x;
+    const cz = z < s.z - hd ? s.z - hd : z > s.z + hd ? s.z + hd : z;
+    const dSq = (x - cx) * (x - cx) + (z - cz) * (z - cz);
+    if (dSq === 0) return [x, z];
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestX = cx;
+      bestZ = cz;
+    }
+  }
+  return [bestX, bestZ];
+}
+
+function computeBoundingHalfExtents(segments: readonly FloorSegment[]): [number, number] {
+  let maxX = 11.5;
+  let maxZ = 9.5;
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    maxX = Math.max(maxX, Math.abs(s.x) + s.hw);
+    maxZ = Math.max(maxZ, Math.abs(s.z) + s.hd);
+  }
+  return [maxX, maxZ];
+}
+
 /**
- * Детерминированная раскладка комнаты (препятствия, жаровни, опасные зоны, точки спавна, алтарь, порталы).
- * Комната 0-0 (1-1 Sunken Cloister) — витринный стартовый кадр с безопасной дистанцией и симметричной архитектурой.
+ * Детерминированная раскладка локации (сегменты пола, препятствия, жаровни, опасные зоны,
+ * точки тактических групп врагов, алтарь и 2 портала).
  */
 export function generateRoomLayout(seed: number, biome: BiomeId, room: number): RoomLayout {
   const isBoss = room === 3;
-  const halfW = isBoss ? 12.5 : 11.5;
-  const halfD = isBoss ? 10.5 : 9.5;
+  const hKind = biomeHazardKind(biome);
+  const coverMesh: 'pillar' | 'anvil' = biome === 1 ? 'anvil' : 'pillar';
   const rng = mulberry32((seed ^ ((biome + 1) * 0x9e3779b1) ^ ((room + 1) * 0x85ebca6b)) >>> 0);
 
-  const obstacles: ArenaObstacle[] = [];
-  const hazards: ArenaHazard[] = [];
-
-  // 4 угловых / фланговых жаровни для сочного динамического освещения (до 12 point lights!)
-  const bX = halfW - 2.3;
-  const bZ = halfD - 2.2;
-  obstacles.push(
-    { x: -bX, z: -bZ, radius: 0.65, mesh: 'brazier', lit: true, scale: 1, yaw: 0.4 },
-    { x: bX, z: -bZ, radius: 0.65, mesh: 'brazier', lit: true, scale: 1, yaw: 1.9 },
-    { x: -bX + 0.6, z: bZ - 0.5, radius: 0.65, mesh: 'brazier', lit: true, scale: 1, yaw: 2.8 },
-    { x: bX - 0.6, z: bZ - 0.5, radius: 0.65, mesh: 'brazier', lit: true, scale: 1, yaw: 0.9 },
-  );
-
-  // Специальная витринная композиция стартовой комнаты 1-1 Sunken Cloister
-  if (biome === 0 && room === 0) {
-    // Боковые рунические колонны и неглубокие водные канавки по краям
-    obstacles.push(
-      { x: -5.4, z: 1.8, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.05, yaw: 0.2 },
-      { x: 5.4, z: 1.8, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.05, yaw: 1.1 },
-      { x: -5.8, z: -4.0, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.15, yaw: 0.6 },
-      { x: 5.8, z: -4.0, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.15, yaw: 2.2 },
-      // Пара ближних факелов-жаровен по флангам стартовой рунической площадки героя
-      { x: -3.2, z: 5.6, radius: 0.6, mesh: 'brazier', lit: true, scale: 0.92, yaw: 0.3 },
-      { x: 3.2, z: 5.6, radius: 0.6, mesh: 'brazier', lit: true, scale: 0.92, yaw: 1.4 },
-    );
-    hazards.push(
-      { x: -8.6, z: -0.6, hw: 1.4, hd: 4.8, kind: 'water' },
-      { x: 8.6, z: -0.6, hw: 1.4, hd: 4.8, kind: 'water' },
-    );
-  } else if (isBoss) {
-    // Босс-арены: 4 симметричных укрытия-колонны / наковальни и биомные элементы по краям
-    const coverMesh = biome === 1 ? 'anvil' : 'pillar';
-    obstacles.push(
+  // -------------------------------------------------------------------------
+  // БОСС-АРЕНЫ (1-4, 2-4, 3-4): 1 большой сегмент
+  // -------------------------------------------------------------------------
+  if (isBoss) {
+    const halfW = 12.5;
+    const halfD = 10.5;
+    const segments: FloorSegment[] = [{ x: 0, z: 0, hw: halfW, hd: halfD }];
+    const bX = halfW - 2.3;
+    const bZ = halfD - 2.2;
+    const obstacles: ArenaObstacle[] = [
+      { x: -bX, z: -bZ, radius: 0.65, mesh: 'brazier', lit: true, scale: 1, yaw: 0.4 },
+      { x: bX, z: -bZ, radius: 0.65, mesh: 'brazier', lit: true, scale: 1, yaw: 1.9 },
+      { x: -bX + 0.6, z: bZ - 0.5, radius: 0.65, mesh: 'brazier', lit: true, scale: 1, yaw: 2.8 },
+      { x: bX - 0.6, z: bZ - 0.5, radius: 0.65, mesh: 'brazier', lit: true, scale: 1, yaw: 0.9 },
       { x: -6.4, z: -3.6, radius: 1.05, mesh: coverMesh, lit: false, scale: 1.1, yaw: 0.4 },
       { x: 6.4, z: -3.6, radius: 1.05, mesh: coverMesh, lit: false, scale: 1.1, yaw: 1.5 },
       { x: -6.4, z: 3.4, radius: 1.05, mesh: coverMesh, lit: false, scale: 1.1, yaw: 2.1 },
       { x: 6.4, z: 3.4, radius: 1.05, mesh: coverMesh, lit: false, scale: 1.1, yaw: 0.8 },
-    );
-    if (biome === 0) {
-      hazards.push(
-        { x: -9.8, z: 0, hw: 1.4, hd: 6.0, kind: 'water' },
-        { x: 9.8, z: 0, hw: 1.4, hd: 6.0, kind: 'water' },
-      );
-    } else if (biome === 1) {
-      // Каналы лавы по краям арены Cinder Colossus (можно перепрыгнуть рывком с i-frames!)
-      hazards.push(
-        { x: -9.4, z: 0, hw: 1.5, hd: 5.5, kind: 'lava' },
-        { x: 9.4, z: 0, hw: 1.5, hd: 5.5, kind: 'lava' },
-      );
-    } else {
-      hazards.push(
-        { x: -9.6, z: -4.2, hw: 1.6, hd: 1.8, kind: 'void' },
-        { x: 9.6, z: -4.2, hw: 1.6, hd: 1.8, kind: 'void' },
-      );
-    }
-  } else {
-    // Процедурные раскладки обычных комнат (симметричные + лёгкая вариация по seed)
-    const variant = (room + rng.int(0, 2)) % 3;
-    const coverMesh = biome === 1 ? 'anvil' : 'pillar';
-    if (variant === 0) {
-      obstacles.push(
-        { x: -4.8, z: -2.2, radius: 0.95, mesh: coverMesh, lit: false, scale: 1.05, yaw: 0.3 },
-        { x: 4.8, z: -2.2, radius: 0.95, mesh: coverMesh, lit: false, scale: 1.05, yaw: 1.7 },
-        { x: -4.8, z: 2.6, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.0, yaw: 2.5 },
-        { x: 4.8, z: 2.6, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.0, yaw: 0.9 },
-      );
-    } else if (variant === 1) {
-      obstacles.push(
-        { x: -6.2, z: 0.2, radius: 1.0, mesh: 'pillar', lit: false, scale: 1.15, yaw: 0.5 },
-        { x: 6.2, z: 0.2, radius: 1.0, mesh: 'pillar', lit: false, scale: 1.15, yaw: 2.1 },
-        { x: -2.6, z: -4.4, radius: 0.9, mesh: coverMesh, lit: false, scale: 0.95, yaw: 1.2 },
-        { x: 2.6, z: -4.4, radius: 0.9, mesh: coverMesh, lit: false, scale: 0.95, yaw: 0.1 },
-      );
-    } else {
-      obstacles.push(
-        { x: -3.8, z: -1.4, radius: 0.95, mesh: coverMesh, lit: false, scale: 1.0, yaw: 0.7 },
-        { x: 3.8, z: -1.4, radius: 0.95, mesh: coverMesh, lit: false, scale: 1.0, yaw: 2.3 },
-        { x: -6.8, z: 3.0, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.1, yaw: 1.4 },
-        { x: 6.8, z: 3.0, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.1, yaw: 2.9 },
-      );
-    }
-
-    if (biome === 0) {
-      hazards.push(
-        { x: -8.6, z: 0, hw: 1.3, hd: 4.6, kind: 'water' },
-        { x: 8.6, z: 0, hw: 1.3, hd: 4.6, kind: 'water' },
-      );
-    } else if (biome === 1) {
-      // Каналы лавы в Obsidian Forge — обходятся или перелетаются рывком
-      if (variant === 1) {
-        hazards.push(
-          { x: -5.2, z: -0.4, hw: 1.1, hd: 3.4, kind: 'lava' },
-          { x: 5.2, z: -0.4, hw: 1.1, hd: 3.4, kind: 'lava' },
-        );
-      } else {
-        hazards.push(
-          { x: 0, z: -5.8, hw: 3.4, hd: 0.95, kind: 'lava' },
-          { x: -8.4, z: 1.2, hw: 1.2, hd: 3.4, kind: 'lava' },
-          { x: 8.4, z: 1.2, hw: 1.2, hd: 3.4, kind: 'lava' },
-        );
-      }
-    } else {
-      hazards.push(
-        { x: -8.5, z: -2.4, hw: 1.3, hd: 2.6, kind: 'void' },
-        { x: 8.5, z: -2.4, hw: 1.3, hd: 2.6, kind: 'void' },
-      );
-    }
-  }
-
-  const spawnPoints: readonly (readonly [number, number])[] = isBoss
-    ? [
-        [0, -4.5],
+    ];
+    const hazards: ArenaHazard[] =
+      biome === 2
+        ? [
+            { x: -9.6, z: -4.2, hw: 1.6, hd: 1.8, kind: 'void' },
+            { x: 9.6, z: -4.2, hw: 1.6, hd: 1.8, kind: 'void' },
+          ]
+        : [
+            { x: -9.6, z: 0, hw: 1.45, hd: 5.6, kind: hKind },
+            { x: 9.6, z: 0, hw: 1.45, hd: 5.6, kind: hKind },
+          ];
+    return {
+      biome,
+      room,
+      halfW,
+      halfD,
+      segments,
+      heroStart: [0, 7.6],
+      runeCenter: [0, 0],
+      obstacles,
+      hazards,
+      spawnPoints: [
+        [0, -4.4],
         [-5.2, -5.8],
         [5.2, -5.8],
         [-7.2, 0.2],
         [7.2, 0.2],
-      ]
-    : [
-        [0, -4.8],
-        [-3.4, -3.6],
-        [3.4, -3.6],
-        [-6.6, -5.4],
-        [6.6, -5.4],
-        [-2.8, -6.4],
-        [2.8, -6.4],
-      ];
+      ],
+      altarPos: [0, -1.0],
+      portalPositions: [
+        [-4.2, -halfD + 1.25],
+        [4.2, -halfD + 1.25],
+      ],
+    };
+  }
 
+  // -------------------------------------------------------------------------
+  // КОМНАТА 1-1 (Sunken Cloister): разгруженный атмосферный старт на площадке у моста
+  // -------------------------------------------------------------------------
+  if (biome === 0 && room === 0) {
+    const segments: FloorSegment[] = [
+      // 0: Спокойная стартовая площадка с тёмной водой вокруг (экономия IDAT!)
+      { x: 0, z: 23.0, hw: 4.8, hd: 3.8 },
+      // 1: Узкий каменный мост-коридор на север
+      { x: 0, z: 14.0, hw: 3.1, hd: 8.2 },
+      // 2: Главный затопленный зал с руническим кругом
+      { x: 0, z: 0.0, hw: 9.2, hd: 8.8 },
+      // 3: Северная галерея
+      { x: 0, z: -12.8, hw: 3.2, hd: 7.0 },
+      // 4: Святилище Алтаря и 2 порталов
+      { x: 0, z: -21.2, hw: 7.6, hd: 4.8 },
+    ];
+    const obstacles: ArenaObstacle[] = [
+      // Только 2 тёплых факела у входа на мост на стартовом кадре — чистый силуэт!
+      { x: -3.2, z: 20.6, radius: 0.6, mesh: 'brazier', lit: true, scale: 0.92, yaw: 0.4 },
+      { x: 3.2, z: 20.6, radius: 0.6, mesh: 'brazier', lit: true, scale: 0.92, yaw: 1.8 },
+      // Колонны и жаровни главного зала
+      { x: -5.4, z: 3.2, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.05, yaw: 0.2 },
+      { x: 5.4, z: 3.2, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.05, yaw: 1.3 },
+      { x: -5.4, z: -3.8, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.1, yaw: 0.8 },
+      { x: 5.4, z: -3.8, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.1, yaw: 2.1 },
+      { x: -7.2, z: 5.8, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 0.6 },
+      { x: 7.2, z: 5.8, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 2.3 },
+      // Жаровни северного святилища
+      { x: -5.6, z: -18.2, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 1.1 },
+      { x: 5.6, z: -18.2, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 2.7 },
+    ];
+    const hazards: ArenaHazard[] = [
+      { x: -7.5, z: -0.2, hw: 1.15, hd: 3.8, kind: 'water' },
+      { x: 7.5, z: -0.2, hw: 1.15, hd: 3.8, kind: 'water' },
+    ];
+    const [halfW, halfD] = computeBoundingHalfExtents(segments);
+    return {
+      biome,
+      room,
+      halfW,
+      halfD,
+      segments,
+      heroStart: [0, 24.0],
+      runeCenter: [0, 0],
+      obstacles,
+      hazards,
+      // 3 тактических группы вдоль маршрута (мост -> зал -> святилище)
+      spawnPoints: [
+        [-1.3, 10.8],
+        [1.4, 9.2],
+        [0, -1.6],
+        [-3.8, -0.4],
+        [4.0, -3.4],
+        [-2.8, -19.8],
+        [2.8, -21.0],
+      ],
+      altarPos: [0, -19.6],
+      portalPositions: [
+        [-4.0, -24.6],
+        [4.0, -24.6],
+      ],
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // ОСТАЛЬНЫЕ ПРОХОДНЫЕ ЛОКАЦИИ (1-2, 1-3, 2-1..2-3, 3-1..3-3): 3 архитектурных архетипа
+  // -------------------------------------------------------------------------
+  const archetype = (biome + room + rng.int(0, 1)) % 3;
+
+  // Архетип 0: Z-галерея (старт -> мост -> западный зал -> поперечный мост -> восточный зал -> апсида)
+  if (archetype === 0) {
+    const segments: FloorSegment[] = [
+      { x: 0, z: 23.0, hw: 4.8, hd: 3.8 },
+      { x: 0, z: 14.2, hw: 3.1, hd: 8.0 },
+      { x: -4.2, z: 3.0, hw: 7.8, hd: 6.5 },
+      { x: 0.0, z: -2.2, hw: 8.6, hd: 3.1 },
+      { x: 4.2, z: -10.0, hw: 8.0, hd: 7.6 },
+      { x: 4.2, z: -20.6, hw: 7.4, hd: 5.8 },
+    ];
+    const obstacles: ArenaObstacle[] = [
+      { x: -3.2, z: 20.6, radius: 0.6, mesh: 'brazier', lit: true, scale: 0.92, yaw: 0.3 },
+      { x: 3.2, z: 20.6, radius: 0.6, mesh: 'brazier', lit: true, scale: 0.92, yaw: 1.9 },
+      { x: -8.2, z: 5.2, radius: 0.95, mesh: coverMesh, lit: false, scale: 1.05, yaw: 0.5 },
+      { x: -0.6, z: 5.2, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.0, yaw: 1.4 },
+      { x: -9.2, z: 0.4, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 2.2 },
+      { x: 0.4, z: -9.8, radius: 0.95, mesh: coverMesh, lit: false, scale: 1.05, yaw: 0.7 },
+      { x: 8.2, z: -9.8, radius: 0.95, mesh: coverMesh, lit: false, scale: 1.05, yaw: 2.0 },
+      { x: 9.8, z: -5.4, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 0.9 },
+      { x: -1.4, z: -18.2, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 1.5 },
+      { x: 9.8, z: -18.2, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 2.8 },
+    ];
+    const hazards: ArenaHazard[] = [
+      { x: -9.8, z: 3.4, hw: 1.15, hd: 2.6, kind: hKind },
+      { x: 10.0, z: -10.4, hw: 1.15, hd: 3.2, kind: hKind },
+      ...(biome === 1 ? [{ x: -1.2, z: -2.2, hw: 1.6, hd: 0.9, kind: 'lava' as const }] : []),
+    ];
+    const [halfW, halfD] = computeBoundingHalfExtents(segments);
+    return {
+      biome,
+      room,
+      halfW,
+      halfD,
+      segments,
+      heroStart: [0, 24.0],
+      runeCenter: [4.2, -10.0],
+      obstacles,
+      hazards,
+      spawnPoints: [
+        [-4.2, 5.2],
+        [-6.6, 1.4],
+        [-1.8, 1.6],
+        [4.2, -8.2],
+        [6.8, -11.6],
+        [1.4, -12.0],
+        [2.2, -19.8],
+        [6.6, -20.8],
+      ],
+      altarPos: [4.2, -19.8],
+      portalPositions: [
+        [0.2, -25.0],
+        [8.2, -25.0],
+      ],
+    };
+  }
+
+  // Архетип 1: Двойные параллельные мосты вокруг центральной пропасти/лавы
+  if (archetype === 1) {
+    const segments: FloorSegment[] = [
+      { x: 0, z: 23.2, hw: 5.0, hd: 3.8 },
+      { x: 0, z: 14.0, hw: 8.8, hd: 8.2 },
+      { x: -6.0, z: 0.0, hw: 2.9, hd: 8.8 },
+      { x: 6.0, z: 0.0, hw: 2.9, hd: 8.8 },
+      { x: 0, z: -12.6, hw: 9.4, hd: 6.8 },
+      { x: 0, z: -21.8, hw: 7.6, hd: 5.2 },
+    ];
+    const obstacles: ArenaObstacle[] = [
+      { x: -3.4, z: 20.8, radius: 0.6, mesh: 'brazier', lit: true, scale: 0.92, yaw: 0.5 },
+      { x: 3.4, z: 20.8, radius: 0.6, mesh: 'brazier', lit: true, scale: 0.92, yaw: 1.7 },
+      { x: -4.4, z: 12.2, radius: 0.95, mesh: coverMesh, lit: false, scale: 1.0, yaw: 0.4 },
+      { x: 4.4, z: 12.2, radius: 0.95, mesh: coverMesh, lit: false, scale: 1.0, yaw: 2.1 },
+      { x: -7.4, z: 16.4, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 1.0 },
+      { x: 7.4, z: 16.4, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 2.6 },
+      { x: -4.8, z: -12.6, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.1, yaw: 0.8 },
+      { x: 4.8, z: -12.6, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.1, yaw: 2.4 },
+      { x: -5.6, z: -19.2, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 0.3 },
+      { x: 5.6, z: -19.2, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 1.9 },
+    ];
+    const hazards: ArenaHazard[] = [
+      { x: -7.6, z: -12.4, hw: 1.15, hd: 3.4, kind: hKind },
+      { x: 7.6, z: -12.4, hw: 1.15, hd: 3.4, kind: hKind },
+      ...(biome === 1 ? [{ x: 0, z: 10.0, hw: 2.4, hd: 0.95, kind: 'lava' as const }] : []),
+    ];
+    const [halfW, halfD] = computeBoundingHalfExtents(segments);
+    return {
+      biome,
+      room,
+      halfW,
+      halfD,
+      segments,
+      heroStart: [0, 24.2],
+      runeCenter: [0, -12.6],
+      obstacles,
+      hazards,
+      spawnPoints: [
+        [-2.4, 12.8],
+        [2.4, 12.8],
+        [-6.0, 0.2],
+        [6.0, -0.4],
+        [0, -11.4],
+        [-3.2, -14.2],
+        [3.2, -14.2],
+        [0, -21.2],
+      ],
+      altarPos: [0, -20.5],
+      portalPositions: [
+        [-4.0, -25.6],
+        [4.0, -25.6],
+      ],
+    };
+  }
+
+  // Архетип 2: Восходящая цитадель со смещением залов
+  const segments: FloorSegment[] = [
+    { x: -3.5, z: 23.2, hw: 4.8, hd: 3.8 },
+    { x: -3.5, z: 13.8, hw: 7.6, hd: 8.4 },
+    { x: 0.0, z: 4.0, hw: 6.8, hd: 4.4 },
+    { x: 3.5, z: -5.4, hw: 8.4, hd: 7.8 },
+    { x: 0.0, z: -14.2, hw: 5.6, hd: 4.0 },
+    { x: 0.0, z: -21.4, hw: 7.8, hd: 6.0 },
+  ];
+  const obstacles: ArenaObstacle[] = [
+    { x: -6.6, z: 20.8, radius: 0.6, mesh: 'brazier', lit: true, scale: 0.92, yaw: 0.4 },
+    { x: -0.4, z: 20.8, radius: 0.6, mesh: 'brazier', lit: true, scale: 0.92, yaw: 1.6 },
+    { x: -7.4, z: 12.2, radius: 0.95, mesh: coverMesh, lit: false, scale: 1.05, yaw: 0.9 },
+    { x: 0.4, z: 12.2, radius: 0.95, mesh: 'pillar', lit: false, scale: 1.0, yaw: 2.2 },
+    { x: -0.8, z: -5.4, radius: 0.95, mesh: coverMesh, lit: false, scale: 1.05, yaw: 0.5 },
+    { x: 7.8, z: -5.4, radius: 0.95, mesh: coverMesh, lit: false, scale: 1.05, yaw: 1.8 },
+    { x: 9.6, z: -1.4, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 0.7 },
+    { x: -5.6, z: -18.8, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 1.4 },
+    { x: 5.6, z: -18.8, radius: 0.62, mesh: 'brazier', lit: true, scale: 1.0, yaw: 2.9 },
+  ];
+  const hazards: ArenaHazard[] = [
+    { x: -9.4, z: 14.0, hw: 1.15, hd: 3.4, kind: hKind },
+    { x: 10.0, z: -6.2, hw: 1.15, hd: 3.4, kind: hKind },
+    ...(biome === 1 ? [{ x: 0, z: 4.0, hw: 2.2, hd: 0.9, kind: 'lava' as const }] : []),
+  ];
+  const [halfW, halfD] = computeBoundingHalfExtents(segments);
   return {
     biome,
     room,
     halfW,
     halfD,
+    segments,
+    heroStart: [-3.5, 24.2],
+    runeCenter: [3.5, -5.4],
     obstacles,
     hazards,
-    spawnPoints,
-    altarPos: [0, -1.0],
+    spawnPoints: [
+      [-5.2, 13.8],
+      [-1.4, 11.4],
+      [0.4, 4.0],
+      [3.5, -4.0],
+      [6.4, -7.2],
+      [0.8, -7.8],
+      [-2.8, -20.2],
+      [2.8, -21.0],
+    ],
+    altarPos: [0, -20.6],
     portalPositions: [
-      [-4.2, -halfD + 1.25],
-      [4.2, -halfD + 1.25],
+      [-4.0, -26.0],
+      [4.0, -26.0],
     ],
   };
 }
 
-/** Состав волны врагов для заданной комнаты, биома и индекса волны (0 или 1). */
+/**
+ * Расставляет всех врагов локации тактическими группами по пути (`waveIndex === 0`).
+ * В проходных комнатах (0..2) враги стартуют в `idle` и агрятся группами по мере приближения героя.
+ * В босс-комнатах (3) спавнится один многофазный босс.
+ */
 export function getWaveSpawns(
   biome: BiomeId,
   room: number,
@@ -244,140 +459,121 @@ export function getWaveSpawns(
     return [{ archetype: boss, isElite: false, x: 0, z: -4.2 }];
   }
 
-  // В обычных комнатах максимум 2 волны (0 и 1)
-  if (waveIndex >= 2) return [];
-
-  // Стартовая комната 1-1: чёткая безопасная композиция на дальнем краю арены
-  if (biome === 0 && room === 0) {
-    if (waveIndex === 0) {
-      return [
-        { archetype: 'sentinel', isElite: false, x: 0, z: -3.8 },
-        { archetype: 'skitter', isElite: false, x: -3.4, z: -2.8 },
-        { archetype: 'arcanist', isElite: false, x: 3.6, z: -4.6 },
-      ];
-    }
-    return [];
-  }
+  // Все тактические группы проходной локации расставляются сразу вдоль маршрута (1 проход без поп-ин волн)
+  if (waveIndex > 0) return [];
 
   const pts = layout.spawnPoints;
-  const pickPt = (idx: number): readonly [number, number] => pts[idx % pts.length];
+  const pt = (idx: number): readonly [number, number] => pts[idx % pts.length];
+
+  // Стартовая комната 1-1: 3 аккуратные группы (2 на мосту -> 3 в зале -> 2 у алтаря)
+  if (biome === 0 && room === 0) {
+    return [
+      { archetype: 'skitter', isElite: false, x: pt(0)[0], z: pt(0)[1] },
+      { archetype: 'skitter', isElite: false, x: pt(1)[0], z: pt(1)[1] },
+      { archetype: 'sentinel', isElite: false, x: pt(2)[0], z: pt(2)[1] },
+      { archetype: 'skitter', isElite: false, x: pt(3)[0], z: pt(3)[1] },
+      { archetype: 'arcanist', isElite: false, x: pt(4)[0], z: pt(4)[1] },
+      { archetype: 'sentinel', isElite: false, x: pt(5)[0], z: pt(5)[1] },
+      { archetype: 'arcanist', isElite: false, x: pt(6)[0], z: pt(6)[1] },
+    ];
+  }
 
   if (biome === 0) {
     if (room === 1) {
-      return waveIndex === 0
-        ? [
-            { archetype: 'skitter', isElite: false, x: pickPt(1)[0], z: pickPt(1)[1] },
-            { archetype: 'skitter', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
-            { archetype: 'arcanist', isElite: false, x: pickPt(0)[0], z: pickPt(0)[1] },
-            { archetype: 'obelisk', isElite: false, x: pickPt(3)[0], z: pickPt(3)[1] },
-          ]
-        : [
-            { archetype: 'sentinel', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
-            { archetype: 'skitter', isElite: false, x: pickPt(4)[0], z: pickPt(4)[1] },
-          ];
+      return [
+        { archetype: 'skitter', isElite: false, x: pt(0)[0], z: pt(0)[1] },
+        { archetype: 'arcanist', isElite: false, x: pt(1)[0], z: pt(1)[1] },
+        { archetype: 'skitter', isElite: false, x: pt(2)[0], z: pt(2)[1] },
+        { archetype: 'sentinel', isElite: true, x: pt(3)[0], z: pt(3)[1] },
+        { archetype: 'obelisk', isElite: false, x: pt(4)[0], z: pt(4)[1] },
+        { archetype: 'arcanist', isElite: false, x: pt(5)[0], z: pt(5)[1] },
+        { archetype: 'reaper', isElite: false, x: pt(6)[0], z: pt(6)[1] },
+      ];
     }
-    // room === 2
-    return waveIndex === 0
-      ? [
-          { archetype: 'sentinel', isElite: false, x: pickPt(0)[0], z: pickPt(0)[1] },
-          { archetype: 'reaper', isElite: false, x: pickPt(1)[0], z: pickPt(1)[1] },
-          { archetype: 'arcanist', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
-          { archetype: 'obelisk', isElite: false, x: pickPt(5)[0], z: pickPt(5)[1] },
-        ]
-      : [
-          { archetype: 'arcanist', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
-          { archetype: 'reaper', isElite: false, x: pickPt(3)[0], z: pickPt(3)[1] },
-          { archetype: 'skitter', isElite: false, x: pickPt(4)[0], z: pickPt(4)[1] },
-        ];
+    return [
+      { archetype: 'sentinel', isElite: false, x: pt(0)[0], z: pt(0)[1] },
+      { archetype: 'skitter', isElite: false, x: pt(1)[0], z: pt(1)[1] },
+      { archetype: 'reaper', isElite: false, x: pt(2)[0], z: pt(2)[1] },
+      { archetype: 'arcanist', isElite: true, x: pt(3)[0], z: pt(3)[1] },
+      { archetype: 'obelisk', isElite: false, x: pt(4)[0], z: pt(4)[1] },
+      { archetype: 'sentinel', isElite: false, x: pt(5)[0], z: pt(5)[1] },
+      { archetype: 'reaper', isElite: false, x: pt(6)[0], z: pt(6)[1] },
+      { archetype: 'arcanist', isElite: false, x: pt(7)[0], z: pt(7)[1] },
+    ];
   }
 
   if (biome === 1) {
     if (room === 0) {
-      return waveIndex === 0
-        ? [
-            { archetype: 'sentinel', isElite: false, x: pickPt(0)[0], z: pickPt(0)[1] },
-            { archetype: 'skitter', isElite: false, x: pickPt(1)[0], z: pickPt(1)[1] },
-            { archetype: 'arcanist', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
-            { archetype: 'obelisk', isElite: false, x: pickPt(4)[0], z: pickPt(4)[1] },
-            { archetype: 'skitter', isElite: false, x: pickPt(3)[0], z: pickPt(3)[1] },
-          ]
-        : [
-            { archetype: 'reaper', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
-            { archetype: 'arcanist', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
-            { archetype: 'skitter', isElite: false, x: pickPt(1)[0], z: pickPt(1)[1] },
-          ];
+      return [
+        { archetype: 'sentinel', isElite: false, x: pt(0)[0], z: pt(0)[1] },
+        { archetype: 'skitter', isElite: false, x: pt(1)[0], z: pt(1)[1] },
+        { archetype: 'arcanist', isElite: false, x: pt(2)[0], z: pt(2)[1] },
+        { archetype: 'reaper', isElite: true, x: pt(3)[0], z: pt(3)[1] },
+        { archetype: 'obelisk', isElite: false, x: pt(4)[0], z: pt(4)[1] },
+        { archetype: 'skitter', isElite: false, x: pt(5)[0], z: pt(5)[1] },
+        { archetype: 'sentinel', isElite: false, x: pt(6)[0], z: pt(6)[1] },
+        { archetype: 'arcanist', isElite: false, x: pt(7)[0], z: pt(7)[1] },
+      ];
     }
     if (room === 1) {
-      return waveIndex === 0
-        ? [
-            { archetype: 'sentinel', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
-            { archetype: 'reaper', isElite: false, x: pickPt(1)[0], z: pickPt(1)[1] },
-            { archetype: 'obelisk', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
-            { archetype: 'skitter', isElite: false, x: pickPt(5)[0], z: pickPt(5)[1] },
-          ]
-        : [
-            { archetype: 'arcanist', isElite: true, x: pickPt(3)[0], z: pickPt(3)[1] },
-            { archetype: 'arcanist', isElite: false, x: pickPt(4)[0], z: pickPt(4)[1] },
-            { archetype: 'reaper', isElite: false, x: pickPt(5)[0], z: pickPt(5)[1] },
-          ];
+      return [
+        { archetype: 'sentinel', isElite: true, x: pt(0)[0], z: pt(0)[1] },
+        { archetype: 'skitter', isElite: false, x: pt(1)[0], z: pt(1)[1] },
+        { archetype: 'reaper', isElite: false, x: pt(2)[0], z: pt(2)[1] },
+        { archetype: 'obelisk', isElite: false, x: pt(3)[0], z: pt(3)[1] },
+        { archetype: 'arcanist', isElite: true, x: pt(4)[0], z: pt(4)[1] },
+        { archetype: 'reaper', isElite: false, x: pt(5)[0], z: pt(5)[1] },
+        { archetype: 'sentinel', isElite: false, x: pt(6)[0], z: pt(6)[1] },
+        { archetype: 'arcanist', isElite: false, x: pt(7)[0], z: pt(7)[1] },
+      ];
     }
-    return waveIndex === 0
-      ? [
-          { archetype: 'reaper', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
-          { archetype: 'sentinel', isElite: false, x: pickPt(1)[0], z: pickPt(1)[1] },
-          { archetype: 'obelisk', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
-          { archetype: 'arcanist', isElite: false, x: pickPt(6)[0], z: pickPt(6)[1] },
-        ]
-      : [
-          { archetype: 'sentinel', isElite: true, x: pickPt(1)[0], z: pickPt(1)[1] },
-          { archetype: 'reaper', isElite: true, x: pickPt(2)[0], z: pickPt(2)[1] },
-          { archetype: 'obelisk', isElite: false, x: pickPt(0)[0], z: pickPt(0)[1] },
-        ];
+    return [
+      { archetype: 'reaper', isElite: true, x: pt(0)[0], z: pt(0)[1] },
+      { archetype: 'sentinel', isElite: false, x: pt(1)[0], z: pt(1)[1] },
+      { archetype: 'obelisk', isElite: false, x: pt(2)[0], z: pt(2)[1] },
+      { archetype: 'sentinel', isElite: true, x: pt(3)[0], z: pt(3)[1] },
+      { archetype: 'arcanist', isElite: false, x: pt(4)[0], z: pt(4)[1] },
+      { archetype: 'reaper', isElite: true, x: pt(5)[0], z: pt(5)[1] },
+      { archetype: 'obelisk', isElite: false, x: pt(6)[0], z: pt(6)[1] },
+      { archetype: 'arcanist', isElite: false, x: pt(7)[0], z: pt(7)[1] },
+    ];
   }
 
   // Биом 2: Astral Sanctum
   if (room === 0) {
-    return waveIndex === 0
-      ? [
-          { archetype: 'arcanist', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
-          { archetype: 'reaper', isElite: false, x: pickPt(1)[0], z: pickPt(1)[1] },
-          { archetype: 'obelisk', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
-          { archetype: 'skitter', isElite: false, x: pickPt(3)[0], z: pickPt(3)[1] },
-          { archetype: 'skitter', isElite: false, x: pickPt(4)[0], z: pickPt(4)[1] },
-        ]
-      : [
-          { archetype: 'sentinel', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
-          { archetype: 'reaper', isElite: true, x: pickPt(4)[0], z: pickPt(4)[1] },
-          { archetype: 'arcanist', isElite: false, x: pickPt(3)[0], z: pickPt(3)[1] },
-        ];
+    return [
+      { archetype: 'arcanist', isElite: true, x: pt(0)[0], z: pt(0)[1] },
+      { archetype: 'skitter', isElite: false, x: pt(1)[0], z: pt(1)[1] },
+      { archetype: 'reaper', isElite: false, x: pt(2)[0], z: pt(2)[1] },
+      { archetype: 'obelisk', isElite: false, x: pt(3)[0], z: pt(3)[1] },
+      { archetype: 'sentinel', isElite: true, x: pt(4)[0], z: pt(4)[1] },
+      { archetype: 'reaper', isElite: true, x: pt(5)[0], z: pt(5)[1] },
+      { archetype: 'arcanist', isElite: false, x: pt(6)[0], z: pt(6)[1] },
+      { archetype: 'skitter', isElite: false, x: pt(7)[0], z: pt(7)[1] },
+    ];
   }
   if (room === 1) {
-    return waveIndex === 0
-      ? [
-          { archetype: 'obelisk', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
-          { archetype: 'reaper', isElite: false, x: pickPt(1)[0], z: pickPt(1)[1] },
-          { archetype: 'reaper', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
-          { archetype: 'arcanist', isElite: false, x: pickPt(5)[0], z: pickPt(5)[1] },
-        ]
-      : [
-          { archetype: 'arcanist', isElite: true, x: pickPt(1)[0], z: pickPt(1)[1] },
-          { archetype: 'sentinel', isElite: true, x: pickPt(2)[0], z: pickPt(2)[1] },
-          { archetype: 'reaper', isElite: false, x: pickPt(0)[0], z: pickPt(0)[1] },
-        ];
+    return [
+      { archetype: 'obelisk', isElite: true, x: pt(0)[0], z: pt(0)[1] },
+      { archetype: 'reaper', isElite: false, x: pt(1)[0], z: pt(1)[1] },
+      { archetype: 'arcanist', isElite: false, x: pt(2)[0], z: pt(2)[1] },
+      { archetype: 'sentinel', isElite: true, x: pt(3)[0], z: pt(3)[1] },
+      { archetype: 'arcanist', isElite: true, x: pt(4)[0], z: pt(4)[1] },
+      { archetype: 'reaper', isElite: false, x: pt(5)[0], z: pt(5)[1] },
+      { archetype: 'reaper', isElite: true, x: pt(6)[0], z: pt(6)[1] },
+      { archetype: 'obelisk', isElite: false, x: pt(7)[0], z: pt(7)[1] },
+    ];
   }
-  return waveIndex === 0
-    ? [
-        { archetype: 'reaper', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
-        { archetype: 'obelisk', isElite: true, x: pickPt(1)[0], z: pickPt(1)[1] },
-        { archetype: 'arcanist', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
-        { archetype: 'sentinel', isElite: true, x: pickPt(3)[0], z: pickPt(3)[1] },
-      ]
-    : [
-        { archetype: 'reaper', isElite: true, x: pickPt(1)[0], z: pickPt(1)[1] },
-        { archetype: 'arcanist', isElite: true, x: pickPt(2)[0], z: pickPt(2)[1] },
-        { archetype: 'obelisk', isElite: false, x: pickPt(0)[0], z: pickPt(0)[1] },
-        { archetype: 'skitter', isElite: false, x: pickPt(4)[0], z: pickPt(4)[1] },
-      ];
+  return [
+    { archetype: 'reaper', isElite: true, x: pt(0)[0], z: pt(0)[1] },
+    { archetype: 'sentinel', isElite: true, x: pt(1)[0], z: pt(1)[1] },
+    { archetype: 'obelisk', isElite: true, x: pt(2)[0], z: pt(2)[1] },
+    { archetype: 'arcanist', isElite: true, x: pt(3)[0], z: pt(3)[1] },
+    { archetype: 'reaper', isElite: true, x: pt(4)[0], z: pt(4)[1] },
+    { archetype: 'obelisk', isElite: false, x: pt(5)[0], z: pt(5)[1] },
+    { archetype: 'arcanist', isElite: false, x: pt(6)[0], z: pt(6)[1] },
+    { archetype: 'sentinel', isElite: false, x: pt(7)[0], z: pt(7)[1] },
+  ];
 }
 
 /** Определяет награды двух порталов после зачистки текущей комнаты. */

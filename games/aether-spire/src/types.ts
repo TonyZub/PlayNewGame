@@ -17,6 +17,7 @@ export const BIOME_COUNT = 3;
 export const ROOMS_PER_BIOME = 4;
 export const RELIC_COUNT = 16;
 export const MAX_POINT_LIGHTS = 12;
+export const MAX_FLOOR_SEGMENTS = 8;
 
 /** Приводит число к IEEE-754 float32 и устраняет -0 для побайтового детерминизма. */
 export function f32(v: number): number {
@@ -132,11 +133,25 @@ export interface ArenaHazard {
   kind: HazardKind;
 }
 
+/** Прямоугольный сегмент проходимого пола (центр x, z и полуразмеры hw, hd). */
+export interface FloorSegment {
+  readonly x: number;
+  readonly z: number;
+  readonly hw: number;
+  readonly hd: number;
+}
+
 export interface RoomLayout {
   biome: BiomeId;
   room: number; // 0..3
   halfW: number;
   halfD: number;
+  /** От 1 (босс-арена) до 8 соединённых прямоугольных сегментов пола. */
+  segments: readonly FloorSegment[];
+  /** Точка старта героя в комнате (x, z). */
+  heroStart: readonly [number, number];
+  /** Центр главного зала для рунического круга на полу. */
+  runeCenter: readonly [number, number];
   obstacles: readonly ArenaObstacle[];
   hazards: readonly ArenaHazard[];
   spawnPoints: readonly (readonly [number, number])[];
@@ -165,6 +180,10 @@ export interface AetherArenaRender {
   room: number;
   halfW: number;
   halfD: number;
+  /** Соединённые прямоугольные сегменты пола (1..8; для боссов — 1 арена). */
+  segments: readonly FloorSegment[];
+  /** Центр главного зала (координаты рунического круга на полу). */
+  runeCenter: readonly [number, number];
   hazards: readonly ArenaHazard[];
   roomCleared: boolean;
   /** Краткая вспышка перехода между комнатами (0..1). */
@@ -343,6 +362,7 @@ export interface AetherRenderFrame {
 export interface AetherRenderer {
   init(canvas: HTMLCanvasElement, meshes: Record<AetherMeshId, MeshData>): void;
   render(frame: AetherRenderFrame): void;
+  resize?(width: number, height: number): void;
   dispose?(): void;
 }
 

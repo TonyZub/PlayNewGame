@@ -52,6 +52,8 @@ export function createGame(options?: CreateAetherGameOptions): CartridgeGame {
   let state: AetherState = createInitialAetherState(DEFAULT_SPIRE_SEED);
   const renderer: AetherRenderer = options?.renderer ?? createAetherRenderer();
   let rendererInitialized = false;
+  let viewportWidth = RESOLUTION_WIDTH;
+  let viewportHeight = RESOLUTION_HEIGHT;
   let audioBridge: AetherAudio = createAetherAudio(null);
   let touchLayer: AetherTouchLayer | null = null;
 
@@ -59,7 +61,7 @@ export function createGame(options?: CreateAetherGameOptions): CartridgeGame {
     state = createInitialAetherState(DEFAULT_SPIRE_SEED);
   };
 
-  return {
+  const game: CartridgeGame = {
     meta,
 
     init(canvas: HTMLCanvasElement, audio: AudioContext | null): void {
@@ -69,9 +71,21 @@ export function createGame(options?: CreateAetherGameOptions): CartridgeGame {
       touchLayer = createAetherTouchLayer();
       // ПКМ на десктопе используется для Эфирного залпа (Cast)
       canvas.addEventListener?.('contextmenu', (e) => e.preventDefault());
+      viewportWidth = canvas.width || RESOLUTION_WIDTH;
+      viewportHeight = canvas.height || RESOLUTION_HEIGHT;
       const meshes = generateAetherMeshes();
       renderer.init(canvas, meshes);
       rendererInitialized = true;
+    },
+
+    resize(width: number, height: number): void {
+      const w = Math.max(1, Math.round(width));
+      const h = Math.max(1, Math.round(height));
+      viewportWidth = w;
+      viewportHeight = h;
+      if (rendererInitialized) {
+        renderer.resize?.(w, h);
+      }
     },
 
     loadDefaultState: reset,
@@ -81,7 +95,7 @@ export function createGame(options?: CreateAetherGameOptions): CartridgeGame {
       if (effectiveInput.keysDown.size > 0 || effectiveInput.pointerButtons !== 0) {
         audioBridge.unlock();
       }
-      const events = stepAether(state, dt, effectiveInput);
+      const events = stepAether(state, dt, effectiveInput, viewportWidth / viewportHeight);
       audioBridge.processEvents(events, state);
     },
 
@@ -129,6 +143,8 @@ export function createGame(options?: CreateAetherGameOptions): CartridgeGame {
     onStatusAction: reset,
     onRestart: reset,
   };
+
+  return game;
 }
 
 export type {
@@ -154,6 +170,7 @@ export type {
   AetherWorldBar,
   BiomeId,
   EnemyArchetype,
+  FloorSegment,
   MeshData,
   PortalReward,
   RelicId,

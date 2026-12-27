@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { FIXED_DT, mulberry32, type InputSnapshot } from '@playnewgame/cartridge-core';
-import { DEFAULT_SPIRE_SEED, generateRoomLayout, getWaveSpawns } from './biomes';
-import { createInitialAetherState, grantRelic, stepAether } from './combat';
+import {
+  DEFAULT_SPIRE_SEED,
+  generateRoomLayout,
+  getWaveSpawns,
+  isInsideFloorSegments,
+} from './biomes';
+import { AGGRO_RADIUS, createInitialAetherState, grantRelic, stepAether } from './combat';
 import { createGame } from './index';
 import { generateAetherMeshes } from './meshes';
 import {
@@ -27,6 +32,7 @@ import { buildAetherRenderFrame } from './scene';
 import { deserializeAetherState, serializeAetherState } from './serialize';
 import {
   BIOME_COUNT,
+  MAX_FLOOR_SEGMENTS,
   MAX_POINT_LIGHTS,
   RELIC_CARD_RECTS,
   RELIC_COUNT,
@@ -73,8 +79,8 @@ function signedVolume(mesh: MeshData): number {
   return vol6 / 6;
 }
 
-describe('Aether Spire — 3 biomes, 12 arenas, and 19 procedural 3D meshes', () => {
-  it('deterministically generates all 3 biomes x 4 rooms = 12 arenas with distinct hazards and 3 bosses', () => {
+describe('Aether Spire — 3 biomes, 12 multi-segment dungeons & boss arenas, and 19 procedural 3D meshes', () => {
+  it('deterministically generates 9 pass-through multi-segment dungeons (5..8 segments) and 3 boss arenas with valid geometry', () => {
     const bossSet = new Set<string>();
     for (let b = 0; b < BIOME_COUNT; b++) {
       const biome = b as BiomeId;
@@ -82,15 +88,35 @@ describe('Aether Spire — 3 biomes, 12 arenas, and 19 procedural 3D meshes', ()
         const l1 = generateRoomLayout(DEFAULT_SPIRE_SEED, biome, r);
         const l2 = generateRoomLayout(DEFAULT_SPIRE_SEED, biome, r);
         expect(l1).toEqual(l2);
+        if (r < 3) {
+          expect(l1.segments.length).toBeGreaterThanOrEqual(5);
+          expect(l1.segments.length).toBeLessThanOrEqual(MAX_FLOOR_SEGMENTS);
+        } else {
+          expect(l1.segments.length).toBe(1);
+        }
+        expect(isInsideFloorSegments(l1.heroStart[0], l1.heroStart[1], 0.5, l1.segments)).toBe(
+          true,
+        );
+        expect(isInsideFloorSegments(l1.altarPos[0], l1.altarPos[1], 0.5, l1.segments)).toBe(true);
+        for (const p of l1.portalPositions) {
+          expect(isInsideFloorSegments(p[0], p[1], 0.35, l1.segments)).toBe(true);
+        }
         expect(l1.obstacles.length).toBeGreaterThanOrEqual(8);
         expect(l1.obstacles.some((o) => o.mesh === 'brazier' && o.lit)).toBe(true);
         expect(l1.hazards.length).toBeGreaterThan(0);
+        for (const h of l1.hazards) {
+          expect(isInsideFloorSegments(h.x, h.z, 0.5, l1.segments)).toBe(true);
+        }
         if (biome === 0) expect(l1.hazards.every((h) => h.kind === 'water')).toBe(true);
         if (biome === 1) expect(l1.hazards.every((h) => h.kind === 'lava')).toBe(true);
         if (biome === 2) expect(l1.hazards.every((h) => h.kind === 'void')).toBe(true);
 
         const wave0 = getWaveSpawns(biome, r, 0, l1);
         expect(wave0.length).toBeGreaterThan(0);
+        expect(getWaveSpawns(biome, r, 1, l1)).toEqual([]);
+        for (const s of wave0) {
+          expect(isInsideFloorSegments(s.x, s.z, 0.5, l1.segments)).toBe(true);
+        }
         if (r === 3) {
           expect(wave0.length).toBe(1);
           bossSet.add(wave0[0].archetype);
@@ -145,32 +171,84 @@ describe('Aether Spire — 3 biomes, 12 arenas, and 19 procedural 3D meshes', ()
 });
 
 describe('Aether Spire — tactile combat, 3-hit combo, Aether Cast, and Dash i-frames', () => {
-  it('starts safely in Room 1-1 for 3s opening grace (180 ticks unhurt) and survives 300 idle ticks', () => {
+  it('starts safely on the calm Room 1-1 entry platform with idle tactical groups and survives 300 idle ticks unhurt', () => {
     const state = createInitialAetherState();
     expect(state.status).toBe('playing');
     expect(state.biome).toBe(0);
     expect(state.room).toBe(0);
-    expect(state.enemies.length).toBe(3);
+    expect(state.enemies.length).toBe(7);
+    expect(state.enemies.every((e) => e.aiState === 'idle')).toBe(true);
 
     const idle = makeInput();
-    for (let i = 0; i < 180; i++) {
+    for (let i = 0; i < 300; i++) {
       stepAether(state, FIXED_DT, idle);
     }
     expect(state.status).toBe('playing');
     expect(state.hero.hp).toBe(state.hero.maxHp);
+    expect(state.enemies.every((e) => e.aiState === 'idle')).toBe(true);
+  });
 
-    for (let i = 0; i < 120; i++) {
-      stepAether(state, FIXED_DT, idle);
+  it('walks smoothly across all 5 connected FloorSegments in Room 1-1 and clamps strictly inside narrow bridge walls', () => {
+    const state = createInitialAetherState();
+    state.safeTicks = 0;
+    state.enemies = []; // проверяем чистую навигацию и коллизию сегментов без помех
+    const layout = generateRoomLayout(state.seed, state.biome, state.room);
+
+    // Идём на север (с коррекцией изометрического сноса KeyD/KeyA) от площадки (z=24) через мост -> зал -> галерею -> апсиду (z<=-21.0)
+    state.altarClaimed = true;
+    for (let i = 0; i < 480; i++) {
+      const keys = ['KeyW'];
+      if (state.hero.x < -0.25) keys.push('KeyD');
+      else if (state.hero.x > 0.25) keys.push('KeyA');
+      stepAether(state, FIXED_DT, makeInput(keys));
+      expect(isInsideFloorSegments(state.hero.x, state.hero.z, 0.4, layout.segments)).toBe(true);
     }
-    expect(state.status).toBe('playing');
-    expect(state.hero.hp).toBeGreaterThan(0);
+    expect(state.hero.z).toBeLessThanOrEqual(-21.0);
+
+    // На узком мосту (hw=3.1) при попытке уйти вбок (KeyD) герой строго удерживается на каменном полу
+    state.hero.x = 0;
+    state.hero.z = 14.0;
+    for (let i = 0; i < 60; i++) {
+      stepAether(state, FIXED_DT, makeInput(['KeyD']));
+      expect(isInsideFloorSegments(state.hero.x, state.hero.z, 0.4, layout.segments)).toBe(true);
+    }
+    expect(state.hero.x).toBeGreaterThan(1.8);
+    expect(state.hero.x).toBeLessThanOrEqual(2.25);
+  });
+
+  it('aggros enemies in local tactical groups by proximity/squad alert without pulling the far end of the dungeon', () => {
+    const state = createInitialAetherState();
+    state.safeTicks = 0;
+
+    // На стартовой площадке (z=24) все 3 тактические группы далеко (> AGGRO_RADIUS) и остаются в idle
+    for (let i = 0; i < 20; i++) {
+      stepAether(state, FIXED_DT, makeInput());
+    }
+    expect(state.enemies.every((e) => e.aiState === 'idle')).toBe(true);
+    const nearestDist = Math.hypot(
+      state.enemies[0].x - state.hero.x,
+      state.enemies[0].z - state.hero.z,
+    );
+    expect(nearestDist).toBeGreaterThan(AGGRO_RADIUS);
+
+    // Подходим к входу на мост (z=16): пробуждается только ближняя группа разведчиков, дальняя группа у алтаря спит
+    state.hero.x = 0;
+    state.hero.z = 16.0;
+    for (let i = 0; i < 3; i++) {
+      stepAether(state, FIXED_DT, makeInput());
+    }
+    expect(state.enemies[0].aiState).not.toBe('idle');
+    expect(state.enemies[1].aiState).not.toBe('idle');
+    expect(state.enemies[5].aiState).toBe('idle');
+    expect(state.enemies[6].aiState).toBe('idle');
   });
 
   it('executes 3-hit melee combo with hit-stop/screen-shake, Aether Cast, and Dash i-frames through projectiles & lava', () => {
     const state = createInitialAetherState();
     state.safeTicks = 0;
-    const target = state.enemies[0];
-    // Ставим героя рядом с первым врагом лицом к нему
+    // Берём стража-Sentinel в главном зале (99 HP), чтобы выдержал 3-ударное комбо + Эфирный залп
+    const target = state.enemies.find((e) => e.archetype === 'sentinel') ?? state.enemies[0];
+    // Ставим героя рядом с врагом лицом к нему
     state.hero.x = target.x;
     state.hero.z = target.z + 1.8;
     state.hero.facing = -Math.PI * 0.5;
@@ -198,13 +276,16 @@ describe('Aether Spire — tactile combat, 3-hit combo, Aether Cast, and Dash i-
     // Ближний бой восстановил Эфир!
     expect(state.hero.aether).toBeGreaterThanOrEqual(2);
 
-    // Эфирный залп (KeyK) — летит или мгновенно поражает выжившего вплотную врага
+    // Эфирный залп (KeyK) — летит или мгновенно поражает ближайшего вплотную врага
     const aetherBeforeCast = state.hero.aether;
-    const targetHpBeforeCast = target.hp;
+    const totalEnemyHpBeforeCast = state.enemies.reduce((s, e) => s + Math.max(0, e.hp), 0);
     const castEv = stepAether(state, FIXED_DT, makeInput(['KeyK']));
     expect(castEv.some((e) => e.type === 'cast')).toBe(true);
     expect(state.hero.aether).toBe(aetherBeforeCast - 1);
-    expect(state.projectiles.some((p) => p.fromHero) || target.hp < targetHpBeforeCast).toBe(true);
+    const totalEnemyHpAfterCast = state.enemies.reduce((s, e) => s + Math.max(0, e.hp), 0);
+    expect(
+      state.projectiles.some((p) => p.fromHero) || totalEnemyHpAfterCast < totalEnemyHpBeforeCast,
+    ).toBe(true);
 
     // Рывок с i-frames (Space) проходит сквозь вражеский снаряд без урона
     const hpBeforeDash = state.hero.hp;
@@ -262,8 +343,8 @@ describe('Aether Spire — all 16 relics & synergies, 3 multi-phase bosses, alta
     e0.z = -1.5;
     e1.x = 2.4;
     e1.z = -1.5;
-    e2.x = 8.5;
-    e2.z = -6.5;
+    e2.x = 6.0;
+    e2.z = -6.0;
     e0.hp = 200;
     e1.hp = 200;
     e2.hp = 500; // держим комнату в фазе боя на время всех проверок синергий
@@ -342,9 +423,10 @@ describe('Aether Spire — all 16 relics & synergies, 3 multi-phase bosses, alta
     expect(state.altarActive).toBe(true);
     expect(state.phase).toBe('cleared');
 
-    // Подходим к алтарю (0, -1.0) -> открывается выбор 1 из 3 реликвий
-    state.hero.x = 0;
-    state.hero.z = -1.0;
+    // Подходим к алтарю текущей локации -> открывается выбор 1 из 3 реликвий
+    const layout11 = generateRoomLayout(state.seed, state.biome, state.room);
+    state.hero.x = layout11.altarPos[0];
+    state.hero.z = layout11.altarPos[1];
     stepAether(state, FIXED_DT, makeInput());
     expect(state.phase).toBe('relic');
     expect(state.relicChoices).not.toBeNull();
@@ -379,14 +461,13 @@ describe('Aether Spire — all 16 relics & synergies, 3 multi-phase bosses, alta
         seenBossHp.push(state.enemies[0].maxHp);
       }
       if (state.biome === 2 && state.room === 3) break;
-      // Убиваем все волны текущей комнаты и идём в портал
-      for (let w = 0; w < 3; w++) {
-        for (const e of state.enemies) e.hp = 0;
-        stepAether(state, FIXED_DT, makeInput());
-      }
+      // Убиваем врагов текущей комнаты и идём к алтарю/порталу
+      for (const e of state.enemies) e.hp = 0;
+      stepAether(state, FIXED_DT, makeInput());
       if (state.altarActive) {
-        state.hero.x = 0;
-        state.hero.z = -1.0;
+        const curLayout = generateRoomLayout(state.seed, state.biome, state.room);
+        state.hero.x = curLayout.altarPos[0];
+        state.hero.z = curLayout.altarPos[1];
         stepAether(state, FIXED_DT, makeInput());
         stepAether(state, FIXED_DT, makeInput(['Digit1']));
       }
@@ -503,9 +584,10 @@ describe('Aether Spire — deterministic serialization <= 4 KB and render contra
     expect(() => deserializeAetherState(bad)).toThrow(/Unsupported Aether Spire state version/);
   });
 
-  it('passes all 19 meshes to AetherRenderer, builds valid AetherRenderFrame (<= 12 lights), and emits finite debug overlay', () => {
+  it('passes all 19 meshes to AetherRenderer, emits FloorSegments/runeCenter (<= 12 lights), forwards resize(w, h), and emits finite debug overlay', () => {
     let initMeshes: Record<AetherMeshId, MeshData> | null = null;
     let lastFrame: AetherRenderFrame | null = null;
+    const resizeCalls: Array<[number, number]> = [];
 
     const mockRenderer: AetherRenderer = {
       init(_canvas, meshes) {
@@ -513,6 +595,9 @@ describe('Aether Spire — deterministic serialization <= 4 KB and render contra
       },
       render(frame) {
         lastFrame = frame;
+      },
+      resize(width, height) {
+        resizeCalls.push([width, height]);
       },
     };
 
@@ -523,6 +608,13 @@ describe('Aether Spire — deterministic serialization <= 4 KB and render contra
 
     const fakeCanvas = { width: RESOLUTION_WIDTH, height: RESOLUTION_HEIGHT } as HTMLCanvasElement;
     game.init(fakeCanvas, null);
+    game.resize?.(1920, 1080);
+    game.resize?.(2560, 1440);
+    expect(resizeCalls).toEqual([
+      [1920, 1080],
+      [2560, 1440],
+    ]);
+
     game.loadDefaultState();
     game.render(0);
 
@@ -533,6 +625,9 @@ describe('Aether Spire — deterministic serialization <= 4 KB and render contra
 
     const frame = lastFrame as AetherRenderFrame;
     expect(frame.arena.biome).toBe(0);
+    expect(frame.arena.segments.length).toBe(5);
+    expect(frame.arena.segments.length).toBeLessThanOrEqual(MAX_FLOOR_SEGMENTS);
+    expect(frame.arena.runeCenter).toEqual([0, 0]);
     expect(frame.instances.length).toBeGreaterThan(15);
     expect(frame.lights.length).toBeGreaterThan(0);
     expect(frame.lights.length).toBeLessThanOrEqual(MAX_POINT_LIGHTS);
@@ -588,8 +683,12 @@ describe('Aether Spire — deterministic serialization <= 4 KB and render contra
     forgeState.room = 0;
     forgeState.safeTicks = 0;
     forgeState.hero.hp = 5;
-    forgeState.hero.x = 0;
-    forgeState.hero.z = -5.8; // канал лавы в Obsidian Forge
+    const forgeLayout = generateRoomLayout(forgeState.seed, 1, 0);
+    const lavaHazard = forgeLayout.hazards.find((h) => h.kind === 'lava');
+    expect(lavaHazard).toBeDefined();
+    if (!lavaHazard) return;
+    forgeState.hero.x = lavaHazard.x;
+    forgeState.hero.z = lavaHazard.z;
     forgeState.tick = 21; // на следующем тике (22) лава нанесёт 12 урона -> gameover
     stepAether(forgeState, FIXED_DT, makeInput());
     expect(forgeState.status).toBe('gameover');

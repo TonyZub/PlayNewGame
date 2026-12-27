@@ -16,10 +16,12 @@ import {
 } from '@playnewgame/proc-kit/math3d';
 import {
   DEFAULT_SPIRE_SEED,
+  clampToFloorSegments,
   generateRoomLayout,
   getBiomeConfig,
   getNextPortalRewards,
   getWaveSpawns,
+  isInsideFloorSegments,
 } from './biomes';
 import {
   RELIC_AEGIS_SHIELD,
@@ -81,6 +83,8 @@ const HERO_RADIUS = 0.55;
 const HERO_MOVE_SPEED = 7.4;
 const HERO_DASH_SPEED = 18.8;
 const MAX_PARTICLES = 220;
+export const AGGRO_RADIUS = 11.2;
+const AGGRO_SQUAD_RADIUS = 6.8;
 
 // Биты prevKeysMask для детерминированного фронта нажатий (edge-trigger)
 const KEY_BIT_ATTACK = 1 << 0;
@@ -113,17 +117,12 @@ function raycastPointerToGround(
   camZ: number,
   pointerX: number,
   pointerY: number,
+  aspect = RESOLUTION_WIDTH / RESOLUTION_HEIGHT,
 ): [number, number] | null {
   const eye: [number, number, number] = [camX + CAM_OFFSET_X, CAM_OFFSET_Y, camZ + CAM_OFFSET_Z];
   const target: [number, number, number] = [camX, 0.4, camZ];
   const view = mat4LookAt(mat4(), eye, target, CAM_UP);
-  const proj = mat4Perspective(
-    mat4(),
-    CAM_FOV_Y,
-    RESOLUTION_WIDTH / RESOLUTION_HEIGHT,
-    CAM_NEAR,
-    CAM_FAR,
-  );
+  const proj = mat4Perspective(mat4(), CAM_FOV_Y, aspect, CAM_NEAR, CAM_FAR);
   const vp = mat4Multiply(mat4(), proj, view);
   const inv = mat4Invert(mat4(), vp);
   if (!inv) return null;
@@ -284,8 +283,8 @@ function resolveArenaCollision(
   radius: number,
   layout: RoomLayout,
 ): [number, number] {
-  let rx = clamp(x, -layout.halfW + radius + 0.35, layout.halfW - radius - 0.35);
-  let rz = clamp(z, -layout.halfD + radius + 0.35, layout.halfD - radius - 0.35);
+  const margin = radius + 0.35;
+  let [rx, rz] = clampToFloorSegments(x, z, margin, layout.segments);
   for (let i = 0; i < layout.obstacles.length; i++) {
     const ob = layout.obstacles[i];
     const dx = rx - ob.x;
@@ -303,8 +302,7 @@ function resolveArenaCollision(
       }
     }
   }
-  rx = clamp(rx, -layout.halfW + radius + 0.35, layout.halfW - radius - 0.35);
-  rz = clamp(rz, -layout.halfD + radius + 0.35, layout.halfD - radius - 0.35);
+  [rx, rz] = clampToFloorSegments(rx, rz, margin, layout.segments);
   return [f32(rx), f32(rz)];
 }
 
@@ -333,7 +331,8 @@ function createEnemy(
     hp: stats.hp,
     maxHp: stats.hp,
     bossPhase: 1,
-    aiState: 'chase',
+    // В проходных локациях (room < 3) враги ждут в тактических группах (`idle`) до приближения героя
+    aiState: stats.isBoss || state.room === 3 ? 'chase' : 'idle',
     aiTimer: stats.isBoss ? 34 : 16 + rng.int(0, 22),
     attackKind: 0,
     telegraphX: f32(x),
@@ -393,22 +392,21 @@ function setupRoom(
   state.lightning = [];
 
   const layout = generateRoomLayout(state.seed, biome, room);
-  const startZ = biome === 0 && room === 0 ? 5.2 : layout.halfD - 2.6;
-  state.hero.x = f32(0);
-  state.hero.z = f32(startZ);
+  state.hero.x = f32(layout.heroStart[0]);
+  state.hero.z = f32(layout.heroStart[1]);
   state.hero.prevX = state.hero.x;
   state.hero.prevZ = state.hero.z;
   state.hero.vx = 0;
   state.hero.vz = 0;
-  state.hero.facing = f32(-Math.PI * 0.5); // смотрит на север (-Z) вглубь зала
+  state.hero.facing = f32(-Math.PI * 0.5); // смотрит на север (-Z) по маршруту локации
   state.hero.dashTicks = 0;
   state.hero.echoSlashTicks = 0;
   state.hero.hurtFlash = 0;
   state.shakeMag = 0;
   state.hitStopTicks = 0;
 
-  // Стартовая защита 3.6 сек в комнате 1-1 (обеспечивает безопасные первые 2-3+ сек и 300 idle тиков)
-  state.safeTicks = biome === 0 && room === 0 ? 216 : 36;
+  // Безопасный старт: в 1-1 враги далеко на мосту (не агрятся до шага вперёд), плюс короткий grace
+  state.safeTicks = biome === 0 && room === 0 ? 180 : 36;
 
   const rewards = getNextPortalRewards(biome, room);
   state.portals = [
@@ -426,8 +424,13 @@ function setupRoom(
     },
   ];
 
-  state.camX = f32(state.hero.x * 0.48);
-  state.camZ = f32(state.hero.z * 0.45 - 0.8);
+  if (room === 3) {
+    state.camX = f32(state.hero.x * 0.52);
+    state.camZ = f32(state.hero.z * 0.48 - 0.7);
+  } else {
+    state.camX = f32(state.hero.x);
+    state.camZ = f32(state.hero.z - 1.4);
+  }
   state.prevCamX = state.camX;
   state.prevCamZ = state.camZ;
 
@@ -632,6 +635,19 @@ function findNearestEnemy(
   return best;
 }
 
+/** Пробуждает тактическую группу ближайших врагов в радиусе AGGRO_SQUAD_RADIUS (без агра всей карты). */
+function alertEnemySquad(state: AetherState, cx: number, cz: number, rng: Prng): void {
+  const rSq = AGGRO_SQUAD_RADIUS * AGGRO_SQUAD_RADIUS;
+  for (let i = 0; i < state.enemies.length; i++) {
+    const other = state.enemies[i];
+    if (other.hp <= 0 || other.aiState !== 'idle') continue;
+    if ((other.x - cx) ** 2 + (other.z - cz) ** 2 <= rSq) {
+      other.aiState = 'chase';
+      other.aiTimer = 14 + rng.int(0, 14);
+    }
+  }
+}
+
 function damageEnemy(
   state: AetherState,
   e: EnemyState,
@@ -645,6 +661,11 @@ function damageEnemy(
   layout: RoomLayout,
 ): boolean {
   if (e.hp <= 0) return false;
+  if (e.aiState === 'idle') {
+    e.aiState = 'chase';
+    e.aiTimer = 12;
+    alertEnemySquad(state, e.x, e.z, rng);
+  }
   const h = state.hero;
   let dmg = rawDamage * (1 + h.damageBonusPct * 0.01);
 
@@ -1062,9 +1083,20 @@ function updateEnemies(
     const dist = Math.hypot(dx, dz) || 0.001;
     const angToHero = Math.atan2(dz, dx);
 
-    // Безопасный старт: враги лишь спокойно стоят на посту, пока тикает safeTicks
+    // Безопасный старт: враги спокойно стоят на посту, пока тикает safeTicks
     if (!aggroAllowed) {
       e.facing = f32(angToHero);
+      continue;
+    }
+
+    // Тактический агр группами: враги в `idle` активируются при приближении героя (<= AGGRO_RADIUS)
+    if (e.aiState === 'idle') {
+      if (dist <= AGGRO_RADIUS) {
+        e.aiState = 'chase';
+        e.aiTimer = 14 + rng.int(0, 12);
+        e.facing = f32(angToHero);
+        alertEnemySquad(state, e.x, e.z, rng);
+      }
       continue;
     }
 
@@ -1749,34 +1781,32 @@ function updateProjectiles(
 
   for (let i = 0; i < state.projectiles.length; i++) {
     const p = state.projectiles[i];
+    const prevX = p.x;
+    const prevZ = p.z;
     p.x = f32(p.x + p.vx * dt);
     p.z = f32(p.z + p.vz * dt);
     p.lifeTicks--;
     if (p.lifeTicks <= 0) continue;
 
-    // Столкновение со стенами арены (с поддержкой Ricochet Bolt!)
-    let wallHit = false;
-    if (p.x < -layout.halfW + 0.4 || p.x > layout.halfW - 0.4) {
+    // Столкновение с границами сегментов пола (с поддержкой Ricochet Bolt!)
+    if (!isInsideFloorSegments(p.x, p.z, 0.35, layout.segments)) {
       if (p.bouncesLeft > 0) {
-        p.vx = f32(-p.vx);
-        p.x = f32(clamp(p.x, -layout.halfW + 0.45, layout.halfW - 0.45));
+        const xOk = isInsideFloorSegments(p.x, prevZ, 0.35, layout.segments);
+        const zOk = isInsideFloorSegments(prevX, p.z, 0.35, layout.segments);
+        if (!xOk) p.vx = f32(-p.vx);
+        if (!zOk) p.vz = f32(-p.vz);
+        if (xOk && zOk) {
+          p.vx = f32(-p.vx);
+          p.vz = f32(-p.vz);
+        }
+        const [cx, cz] = clampToFloorSegments(p.x, p.z, 0.4, layout.segments);
+        p.x = f32(cx);
+        p.z = f32(cz);
         p.bouncesLeft--;
       } else {
-        wallHit = true;
+        burstParticles(state, rng, p.x, 0.9, p.z, 4, 2.5, 0.14, [0.4, 0.85, 1.0], 2.2, 12);
+        continue;
       }
-    }
-    if (p.z < -layout.halfD + 0.4 || p.z > layout.halfD - 0.4) {
-      if (p.bouncesLeft > 0) {
-        p.vz = f32(-p.vz);
-        p.z = f32(clamp(p.z, -layout.halfD + 0.45, layout.halfD - 0.45));
-        p.bouncesLeft--;
-      } else {
-        wallHit = true;
-      }
-    }
-    if (wallHit) {
-      burstParticles(state, rng, p.x, 0.9, p.z, 4, 2.5, 0.14, [0.4, 0.85, 1.0], 2.2, 12);
-      continue;
     }
 
     // Столкновение с колоннами/наковальнями
@@ -1989,6 +2019,7 @@ export function stepAether(
   state: AetherState,
   dt: number,
   input: InputSnapshot,
+  aspect = RESOLUTION_WIDTH / RESOLUTION_HEIGHT,
 ): AetherSoundEvent[] {
   const events: AetherSoundEvent[] = [];
   const k = input.keysDown;
@@ -2129,7 +2160,13 @@ export function stepAether(
   const isTouch = Boolean(input.isTouch);
   let aimAngle = h.facing;
   if (!isTouch && (lmbPressed || rmbPressed || (curButtons & 3) !== 0)) {
-    const hit = raycastPointerToGround(state.camX, state.camZ, input.pointerX, input.pointerY);
+    const hit = raycastPointerToGround(
+      state.camX,
+      state.camZ,
+      input.pointerX,
+      input.pointerY,
+      aspect,
+    );
     if (hit) {
       aimAngle = Math.atan2(hit[1] - h.z, hit[0] - h.x);
     }
@@ -2433,9 +2470,13 @@ export function stepAether(
     }
   }
 
-  // Плавное слежение изометрической камеры за героем
-  const targetCamX = clamp(h.x * 0.52, -layout.halfW * 0.38, layout.halfW * 0.38);
-  const targetCamZ = clamp(h.z * 0.48 - 0.7, -layout.halfD * 0.36, layout.halfD * 0.36);
+  // Плавное слежение изометрической камеры за героем (в проходных комнатах ведёт по всему маршруту!)
+  const targetCamX =
+    state.room === 3 ? clamp(h.x * 0.52, -layout.halfW * 0.38, layout.halfW * 0.38) : h.x;
+  const targetCamZ =
+    state.room === 3
+      ? clamp(h.z * 0.48 - 0.7, -layout.halfD * 0.36, layout.halfD * 0.36)
+      : h.z - 1.4;
   const camAlpha = 1 - Math.exp(-7.5 * dt);
   state.camX = f32(state.camX + (targetCamX - state.camX) * camAlpha);
   state.camZ = f32(state.camZ + (targetCamZ - state.camZ) * camAlpha);

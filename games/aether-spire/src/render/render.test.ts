@@ -435,6 +435,7 @@ describe('aether-spire flagship WebGL2 3D renderer', () => {
       disable: noop,
       cullFace: noop,
       frontFace: noop,
+      colorMask: noop,
       depthMask: noop,
       blendFunc: noop,
       polygonOffset: noop,
@@ -472,5 +473,230 @@ describe('aether-spire flagship WebGL2 3D renderer', () => {
     expect(deletedTextures).toBe(11);
     expect(deletedFbos).toBe(5);
     expect(deletedPrograms).toBe(9);
+  });
+
+  it('clamps non-finite/out-of-range flash uniforms and avoids FBO-texture aliasing across biome transitions (#49)', () => {
+    const noop = () => undefined;
+    const fboAttachments = new Map<object, Set<object>>();
+    const boundTexByUnit = new Map<number, object | null>();
+    const uniformValues = new Map<string, number[]>();
+    let activeFbo: object | null = null;
+    let activeTexUnit = 0x84c0;
+    let colorMaskOk = false;
+    let depthMaskState = true;
+    let blendEnabled = false;
+    let frontFaceState = 0x0901;
+    let aliasingViolations = 0;
+
+    const checkNoAliasing = (): void => {
+      if (!activeFbo) return;
+      const attached = fboAttachments.get(activeFbo);
+      if (!attached) return;
+      for (const tex of boundTexByUnit.values()) {
+        if (tex && attached.has(tex)) aliasingViolations++;
+      }
+    };
+
+    const gl = {
+      VERTEX_SHADER: 0x8b31,
+      FRAGMENT_SHADER: 0x8b30,
+      COMPILE_STATUS: 0x8b81,
+      LINK_STATUS: 0x8b82,
+      ARRAY_BUFFER: 0x8892,
+      ELEMENT_ARRAY_BUFFER: 0x8893,
+      STATIC_DRAW: 0x88e4,
+      DYNAMIC_DRAW: 0x88e8,
+      FLOAT: 0x1406,
+      UNSIGNED_BYTE: 0x1401,
+      UNSIGNED_SHORT: 0x1403,
+      UNSIGNED_INT: 0x1405,
+      TRIANGLES: 0x0004,
+      DEPTH_TEST: 0x0b71,
+      CULL_FACE: 0x0b44,
+      BACK: 0x0405,
+      CW: 0x0900,
+      CCW: 0x0901,
+      BLEND: 0x0be2,
+      SRC_ALPHA: 0x0302,
+      ONE_MINUS_SRC_ALPHA: 0x0303,
+      POLYGON_OFFSET_FILL: 0x8037,
+      COLOR_BUFFER_BIT: 0x4000,
+      DEPTH_BUFFER_BIT: 0x0100,
+      TEXTURE0: 0x84c0,
+      TEXTURE1: 0x84c1,
+      TEXTURE2: 0x84c2,
+      TEXTURE3: 0x84c3,
+      TEXTURE4: 0x84c4,
+      TEXTURE_2D: 0x0de1,
+      TEXTURE_MIN_FILTER: 0x2801,
+      TEXTURE_MAG_FILTER: 0x2800,
+      TEXTURE_WRAP_S: 0x2802,
+      TEXTURE_WRAP_T: 0x2803,
+      NEAREST: 0x2600,
+      LINEAR: 0x2601,
+      CLAMP_TO_EDGE: 0x812f,
+      RGBA: 0x1908,
+      RGBA8: 0x8058,
+      DEPTH_COMPONENT: 0x1902,
+      DEPTH_COMPONENT24: 0x81a6,
+      FRAMEBUFFER: 0x8d40,
+      COLOR_ATTACHMENT0: 0x8ce0,
+      COLOR_ATTACHMENT1: 0x8ce1,
+      DEPTH_ATTACHMENT: 0x8d00,
+      NONE: 0,
+      createShader: () => ({}),
+      shaderSource: noop,
+      compileShader: noop,
+      getShaderParameter: () => true,
+      deleteShader: noop,
+      createProgram: () => ({}),
+      attachShader: noop,
+      linkProgram: noop,
+      getProgramParameter: () => true,
+      deleteProgram: noop,
+      createVertexArray: () => ({}),
+      bindVertexArray: noop,
+      deleteVertexArray: noop,
+      createBuffer: () => ({}),
+      bindBuffer: noop,
+      bufferData: noop,
+      bufferSubData: noop,
+      deleteBuffer: noop,
+      enableVertexAttribArray: noop,
+      vertexAttribPointer: noop,
+      vertexAttribDivisor: noop,
+      createTexture: () => ({}),
+      bindTexture: (_target: number, tex: object | null) => {
+        boundTexByUnit.set(activeTexUnit, tex);
+      },
+      texImage2D: noop,
+      texParameteri: noop,
+      generateMipmap: noop,
+      deleteTexture: noop,
+      createFramebuffer: () => ({}),
+      bindFramebuffer: (_target: number, fbo: object | null) => {
+        activeFbo = fbo;
+      },
+      framebufferTexture2D: (
+        _target: number,
+        _attachment: number,
+        _texTarget: number,
+        tex: object | null,
+      ) => {
+        if (!activeFbo || !tex) return;
+        let set = fboAttachments.get(activeFbo);
+        if (!set) {
+          set = new Set();
+          fboAttachments.set(activeFbo, set);
+        }
+        set.add(tex);
+      },
+      deleteFramebuffer: noop,
+      drawBuffers: noop,
+      readBuffer: noop,
+      activeTexture: (unit: number) => {
+        activeTexUnit = unit;
+      },
+      useProgram: noop,
+      getUniformLocation: (_prog: object, name: string) => ({ name }),
+      uniform1i: noop,
+      uniform1f: (loc: { name: string } | null, v: number) => {
+        if (!loc) return;
+        const arr = uniformValues.get(loc.name) ?? [];
+        arr.push(v);
+        uniformValues.set(loc.name, arr);
+      },
+      uniform1fv: noop,
+      uniform2f: noop,
+      uniform3f: noop,
+      uniform4fv: noop,
+      uniformMatrix3fv: noop,
+      uniformMatrix4fv: noop,
+      viewport: noop,
+      enable: (cap: number) => {
+        if (cap === 0x0be2) blendEnabled = true;
+      },
+      disable: (cap: number) => {
+        if (cap === 0x0be2) blendEnabled = false;
+      },
+      cullFace: noop,
+      frontFace: (mode: number) => {
+        frontFaceState = mode;
+      },
+      colorMask: (r: boolean, g: boolean, b: boolean, a: boolean) => {
+        colorMaskOk = r && g && b && a;
+      },
+      depthMask: (flag: boolean) => {
+        depthMaskState = flag;
+      },
+      blendFunc: noop,
+      polygonOffset: noop,
+      clearColor: noop,
+      clear: () => {
+        checkNoAliasing();
+      },
+      drawArrays: () => {
+        checkNoAliasing();
+      },
+      drawArraysInstanced: () => {
+        checkNoAliasing();
+      },
+      drawElements: () => {
+        checkNoAliasing();
+      },
+    };
+    const canvas = {
+      width: 960,
+      height: 540,
+      getContext: () => gl,
+    } as unknown as HTMLCanvasElement;
+
+    const renderer = createAetherRenderer();
+    renderer.init(canvas, makeMeshMap());
+
+    // Simulate multi-frame biome transitions 0 -> 1 -> 2 -> 0 with extreme/NaN flash & emissive inputs
+    const biomes: readonly (0 | 1 | 2)[] = [0, 1, 2, 0];
+    for (let i = 0; i < biomes.length; i++) {
+      const f = makeSampleFrame(i === 1);
+      f.arena.biome = biomes[i];
+      f.hud.biome = biomes[i];
+      if (i === 0) {
+        f.hud.hitFlash = 5.0;
+        f.hud.healFlash = -2.0;
+        f.arena.transitionFlash = Number.POSITIVE_INFINITY;
+        f.camera.shake = Number.NaN;
+        f.instances[0].hitFlash = Number.NaN;
+        f.instances[0].chill = 3.5;
+        f.instances[0].emissive = 99;
+      } else if (i === 1) {
+        f.hud.hitFlash = Number.NaN;
+        f.hud.healFlash = 4.2;
+        f.arena.transitionFlash = 2.5;
+        f.camera.shake = -1;
+      }
+      renderer.render(f);
+      expect(colorMaskOk).toBe(true);
+      expect(depthMaskState).toBe(true);
+      expect(blendEnabled).toBe(false);
+      expect(frontFaceState).toBe(0x0901);
+    }
+
+    expect(aliasingViolations).toBe(0);
+    for (const name of ['uHitFlash', 'uHealFlash', 'uTransitionFlash', 'uShake', 'uChill']) {
+      const vals = uniformValues.get(name) ?? [];
+      expect(vals.length).toBeGreaterThan(0);
+      for (const v of vals) {
+        expect(Number.isFinite(v)).toBe(true);
+        expect(v).toBeGreaterThanOrEqual(0);
+        expect(v).toBeLessThanOrEqual(1);
+      }
+    }
+    for (const v of uniformValues.get('uEmissive') ?? []) {
+      expect(Number.isFinite(v)).toBe(true);
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThanOrEqual(4);
+    }
+
+    renderer.dispose?.();
   });
 });

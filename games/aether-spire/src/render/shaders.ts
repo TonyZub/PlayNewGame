@@ -40,8 +40,8 @@ vec3 L=toL/d;
 float ndl=max(dot(N,L),0.);
 dS+=ci.rgb*max((dot(N,L)+.22)/1.22,0.)*a;
 if(spS>.001&&ndl>0.){
-vec3 H=normalize(L+V);
-sS+=ci.rgb*pow(max(dot(N,H),0.),spP)*spS*a;
+vec3 hv=L+V;float hl=dot(hv,hv);
+if(hl>1e-6){vec3 H=hv*inversesqrt(hl);sS+=ci.rgb*pow(max(dot(N,H),0.),spP)*spS*a;}
 }
 }
 }`;
@@ -211,7 +211,7 @@ vec3 lit=albedo*(amb+sunC*ndl*(.12+.88*sh)+pD*1.76)+sunC*sSp+pS*1.28+em;
 vec2 rUv=gl_FragCoord.xy/uRes;
 rUv+=vec2(sin(xz.y*3.2+uTime*2.2),cos(xz.x*2.8-uTime*1.8))*rippleAmp;
 vec4 rf=texture(uReflTex,clamp(rUv,vec2(.002),vec2(.998)));
-float fres=mix(.74,1.22,pow(1.-max(V.y,0.),2.1));
+float fres=mix(.74,1.22,pow(max(0.,1.-max(V.y,0.)),2.1));
 float rPk=max(rf.r,max(rf.g,rf.b));
 lit+=rf.rgb*(1.+rPk*.36)*reflTint*rf.a*reflAmt*fres;
 if(uBiome==1&&dArena<=.35&&uHazardCount>0){
@@ -269,8 +269,9 @@ float s=.24;
 return textureLod(uConcreteTex,p.yz*s,2.4).r*w.x+textureLod(uConcreteTex,p.xz*s,2.4).r*w.y+textureLod(uConcreteTex,p.xy*s,2.4).r*w.z;
 }
 void main(){
-vec3 N=normalize(vWorldNormal),V=normalize(uCamEye-vWorldPos),L=normalize(uSunDir),H=normalize(L+V);
-float ndl=max(dot(N,L),0.),fr=pow(1.-max(dot(N,V),0.),2.6);
+vec3 N=normalize(vWorldNormal),V=normalize(uCamEye-vWorldPos),L=normalize(uSunDir);
+vec3 hv=L+V;vec3 H=dot(hv,hv)>1e-6?normalize(hv):N;
+float ndl=max(dot(N,L),0.),fr=pow(max(0.,1.-max(dot(N,V),0.)),2.6);
 if(uMaterial==5){
 float core=.74+.42*max(dot(N,V),0.);
 vec3 glow=uColor*min(max(uEmissive,1.0),2.5)*core;
@@ -459,7 +460,8 @@ uniform int uBiome;
 uniform float uHitFlash,uHealFlash,uTransitionFlash,uShake;
 vec3 aces(vec3 x){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);}
 void main(){
-vec2 off=(vUv-.5)*uShake*.0055;
+float sh=clamp(uShake,0.,1.);
+vec2 off=(vUv-.5)*sh*.0055;
 vec3 sc=vec3(texture(uSceneTex,vUv+off).r,texture(uSceneTex,vUv).g,texture(uSceneTex,vUv-off).b);
 float bS=(uBiome==1)?.78:(uBiome==2?.54:.74);
 vec3 c=aces((sc+texture(uBloomTex,vUv).rgb*bS)*1.06);
@@ -467,9 +469,9 @@ c*=(uBiome==0)?vec3(.96,1.02,1.05):(uBiome==1?vec3(1.06,.97,.93):vec3(.98,.97,1.
 vec2 p=vUv*2.-1.;
 c*=clamp(1.-dot(p*vec2(.78,.92),p*vec2(.78,.92))*.30,.58,1.);
 float e=smoothstep(.35,1.15,length(p));
-c=mix(c,vec3(.95,.14,.12),e*uHitFlash*.55);
-c=mix(c,vec3(.16,.94,.62),e*uHealFlash*.45);
-c=mix(c,vec3(.86,.96,1.),uTransitionFlash*.68);
+c=mix(c,vec3(.95,.14,.12),e*clamp(uHitFlash,0.,1.)*.55);
+c=mix(c,vec3(.16,.94,.62),e*clamp(uHealFlash,0.,1.)*.45);
+c=mix(c,vec3(.86,.96,1.),clamp(uTransitionFlash,0.,1.)*.68);
 fragColor=vec4(clamp(c,0.,1.),1.);
 }
 `;

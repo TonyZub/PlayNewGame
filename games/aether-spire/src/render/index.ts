@@ -101,6 +101,14 @@ const HAZARD_CODE: Record<HazardKind, number> = {
   void: 2,
 };
 
+function clampUnit(v: number): number {
+  return Number.isFinite(v) ? (v <= 0 ? 0 : v >= 1 ? 1 : v) : 0;
+}
+
+function clampRange(v: number, lo: number, hi: number): number {
+  return Number.isFinite(v) ? (v <= lo ? lo : v >= hi ? hi : v) : lo;
+}
+
 function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
   const sh = gl.createShader(type);
   if (!sh) throw new Error('WebGL2 createShader failed');
@@ -781,6 +789,16 @@ export function createAetherRenderer(): AetherRenderer {
       // ---------------------------------------------------------------
       // ПРОХОД 1: Directional Shadow Map (1024×1024)
       // ---------------------------------------------------------------
+      gl.colorMask(true, true, true, true);
+      gl.frontFace(gl.CCW);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0);
+
       gl.bindFramebuffer(gl.FRAMEBUFFER, s.shadowFbo);
       gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
       gl.enable(gl.DEPTH_TEST);
@@ -829,9 +847,9 @@ export function createAetherRenderer(): AetherRenderer {
           gl.uniformMatrix3fv(s.mNormalMat, false, normalMat3);
           gl.uniform1i(s.mMaterial, inst.material);
           gl.uniform3f(s.mColor, inst.color[0], inst.color[1], inst.color[2]);
-          gl.uniform1f(s.mEmissive, inst.emissive);
-          gl.uniform1f(s.mHitFlash, inst.hitFlash);
-          gl.uniform1f(s.mChill, inst.chill);
+          gl.uniform1f(s.mEmissive, clampRange(inst.emissive, 0, 4));
+          gl.uniform1f(s.mHitFlash, clampUnit(inst.hitFlash));
+          gl.uniform1f(s.mChill, clampUnit(inst.chill));
           gl.bindVertexArray(gm.vao);
           gl.drawElements(gl.TRIANGLES, gm.indexCount, gl.UNSIGNED_SHORT, 0);
         }
@@ -925,6 +943,9 @@ export function createAetherRenderer(): AetherRenderer {
       }
       gl.bindVertexArray(s.floorVao);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0);
 
       // 2б. Напольные телеграфы атак (прямо на полу под персонажами!)
       buildTelegraphs(telegraphBatch, frame);
@@ -997,16 +1018,19 @@ export function createAetherRenderer(): AetherRenderer {
       for (let pass = 0; pass < 2; pass++) {
         const spread = pass === 0 ? 1.0 : 1.85;
         // Горизонтальный проход -> bloomFboA
+        gl.bindTexture(gl.TEXTURE_2D, null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, s.bloomFboA);
         gl.bindTexture(gl.TEXTURE_2D, pass === 0 ? s.sceneBloomTex : s.bloomTexB);
         gl.uniform2f(s.blStep, spread / bloomW, 0);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         // Вертикальный проход -> bloomFboB
+        gl.bindTexture(gl.TEXTURE_2D, null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, s.bloomFboB);
         gl.bindTexture(gl.TEXTURE_2D, s.bloomTexA);
         gl.uniform2f(s.blStep, 0, spread / bloomH);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
+      gl.bindTexture(gl.TEXTURE_2D, null);
 
       // ---------------------------------------------------------------
       // ПРОХОД 4: Финальный композит (Scene + Bloom + ACES + биом-грейд)
@@ -1019,11 +1043,15 @@ export function createAetherRenderer(): AetherRenderer {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, s.bloomTexB);
       gl.uniform1i(s.coBiome, arena.biome);
-      gl.uniform1f(s.coHitFlash, frame.hud.hitFlash);
-      gl.uniform1f(s.coHealFlash, frame.hud.healFlash);
-      gl.uniform1f(s.coTransFlash, arena.transitionFlash);
-      gl.uniform1f(s.coShake, camera.shake);
+      gl.uniform1f(s.coHitFlash, clampUnit(frame.hud.hitFlash));
+      gl.uniform1f(s.coHealFlash, clampUnit(frame.hud.healFlash));
+      gl.uniform1f(s.coTransFlash, clampUnit(arena.transitionFlash));
+      gl.uniform1f(s.coShake, clampUnit(camera.shake));
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, null);
 
       // ---------------------------------------------------------------
       // ПРОХОД 5: Чёткий векторный HUD, мировые бары и 3 карточки реликвий

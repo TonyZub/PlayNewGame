@@ -32,6 +32,7 @@ import { buildAetherRenderFrame } from './scene';
 import { deserializeAetherState, serializeAetherState } from './serialize';
 import {
   BIOME_COUNT,
+  MAX_AETHER_REVIVES,
   MAX_FLOOR_SEGMENTS,
   MAX_POINT_LIGHTS,
   RELIC_CARD_RECTS,
@@ -446,15 +447,17 @@ describe('Aether Spire — all 16 relics & synergies, 3 multi-phase bosses, alta
     expect(state.portals[0].active).toBe(true);
     expect(state.portals[1].active).toBe(true);
 
-    // Входим в портал 1 ('forge') -> переход в комнату 1-2 + бонус урона (+18%)
+    // Входим в портал 1 ('forge') с неполным HP -> переход в комнату 1-2 + бонус урона (+18%) + межкомнатный отхил (+15%)
+    state.hero.hp = 60;
     state.hero.x = state.portals[1].x;
     state.hero.z = state.portals[1].z;
     stepAether(state, FIXED_DT, makeInput());
     expect(state.biome).toBe(0);
     expect(state.room).toBe(1);
     expect(state.hero.damageBonusPct).toBe(18);
+    expect(state.hero.hp).toBeGreaterThan(60);
 
-    // Проверяем фазы и усиленные HP всех 3 боссов (Warden 620 -> Colossus 980 -> Archon 1420 -> Victory!)
+    // Проверяем фазы и сбалансированные HP всех 3 боссов (Warden 510 -> Colossus 780 -> Archon 1120 -> Victory!)
     const seenBossHp: number[] = [];
     for (let stepIdx = 0; stepIdx < 12; stepIdx++) {
       if (state.room === 3 && state.enemies[0]?.isBoss) {
@@ -477,7 +480,7 @@ describe('Aether Spire — all 16 relics & synergies, 3 multi-phase bosses, alta
       stepAether(state, FIXED_DT, makeInput());
     }
 
-    expect(seenBossHp).toEqual([620, 980, 1420]);
+    expect(seenBossHp).toEqual([510, 780, 1120]);
     expect(state.biome).toBe(2);
     expect(state.room).toBe(3);
     const archon = state.enemies[0];
@@ -527,14 +530,91 @@ describe('Aether Spire — all 16 relics & synergies, 3 multi-phase bosses, alta
     stepAether(state, FIXED_DT, makeInput(['KeyJ'], 0.5, 0.5, 0, true));
     expect(state.enemies[0].hp).toBeLessThan(hpBefore);
 
-    // Game Over -> getStatusOverlay() + onRestart()
+    // Game Over -> getStatusOverlay() + Aether Revives + onRestart()
     state.hero.hp = 0;
     state.status = 'gameover';
     game.deserializeState(serializeAetherState(state));
     const over = game.getStatusOverlay?.();
     expect(over?.title).toBe('Fallen in the Spire');
+    expect(over?.actionLabel).toBe('Retry Room (Enter) — 3 left');
     game.onRestart?.();
     expect(game.getStatusOverlay?.()).toBeNull();
+    expect(deserializeAetherState(game.serializeState()).revivesLeft).toBe(MAX_AETHER_REVIVES);
+  });
+
+  it('grants 3 Aether Revives per run to retry the current room with full HP and all relics, then resets to 1-1 at 0 revives (#55)', () => {
+    const game = createGame();
+    game.loadDefaultState();
+    expect(game.meta.tutorial).toContain('3 Aether Revives');
+
+    // Собираем реликвии, зачищаем 1-1 и переходим в комнату 1-2 через портал Forge
+    const st = deserializeAetherState(game.serializeState());
+    expect(st.revivesLeft).toBe(MAX_AETHER_REVIVES);
+    const rng = mulberry32(st.rngState);
+    const ev: AetherSoundEvent[] = [];
+    grantRelic(st, RELIC_IRON_WILL, ev, rng);
+    grantRelic(st, RELIC_CHAIN_LIGHTNING, ev, rng);
+    st.altarClaimed = true;
+    for (const e of st.enemies) e.hp = 0;
+    stepAether(st, FIXED_DT, makeInput());
+    st.hero.x = st.portals[1].x;
+    st.hero.z = st.portals[1].z;
+    stepAether(st, FIXED_DT, makeInput());
+    expect(st.biome).toBe(0);
+    expect(st.room).toBe(1);
+    expect(st.hero.damageBonusPct).toBe(18);
+    expect(st.hero.maxHp).toBe(125);
+
+    // 3 последовательные смерти в комнате 1-2: onStatusAction() тратит 1 revive и перезапускает 1-2 с полным HP и реликвиями!
+    for (let expectedLeft = 3; expectedLeft >= 1; expectedLeft--) {
+      st.hero.hp = 0;
+      st.status = 'gameover';
+      game.deserializeState(serializeAetherState(st));
+
+      const overlay = game.getStatusOverlay?.();
+      expect(overlay?.title).toBe('Fallen in the Spire');
+      expect(overlay?.actionLabel).toBe(`Retry Room (Enter) — ${expectedLeft} left`);
+      expect(overlay?.subtitle).toContain(`Revives: ${expectedLeft}/${MAX_AETHER_REVIVES}`);
+
+      game.onStatusAction?.();
+      expect(game.getStatusOverlay?.()).toBeNull();
+
+      const afterRetry = deserializeAetherState(game.serializeState());
+      expect(afterRetry.status).toBe('playing');
+      expect(afterRetry.biome).toBe(0);
+      expect(afterRetry.room).toBe(1); // остались в текущей комнате 1-2!
+      expect(afterRetry.revivesLeft).toBe(expectedLeft - 1);
+      expect(afterRetry.hero.hp).toBe(125); // полное HP с учётом Iron Will!
+      expect(afterRetry.hero.maxHp).toBe(125);
+      expect(afterRetry.hero.aether).toBe(afterRetry.hero.maxAether);
+      expect(afterRetry.hero.damageBonusPct).toBe(18);
+      expect(afterRetry.relicLevels[RELIC_IRON_WILL]).toBe(1);
+      expect(afterRetry.relicLevels[RELIC_CHAIN_LIGHTNING]).toBe(1);
+      expect(afterRetry.enemies.length).toBeGreaterThan(0);
+
+      // Синхронизируем st для следующей итерации
+      Object.assign(st, afterRetry);
+    }
+
+    // 4-я смерть при revivesLeft === 0 -> кнопка 'New Run (Enter)' и полный сброс в 1-1 с 3 revives
+    st.hero.hp = 0;
+    st.status = 'gameover';
+    game.deserializeState(serializeAetherState(st));
+
+    const finalOverlay = game.getStatusOverlay?.();
+    expect(finalOverlay?.actionLabel).toBe('New Run (Enter)');
+    expect(finalOverlay?.subtitle).toContain('No Revives Left');
+
+    game.onStatusAction?.();
+    const fresh = deserializeAetherState(game.serializeState());
+    expect(fresh.status).toBe('playing');
+    expect(fresh.biome).toBe(0);
+    expect(fresh.room).toBe(0);
+    expect(fresh.revivesLeft).toBe(MAX_AETHER_REVIVES);
+    expect(fresh.hero.maxHp).toBe(100);
+    expect(fresh.hero.hp).toBe(100);
+    expect(fresh.relicLevels[RELIC_IRON_WILL]).toBe(0);
+    expect(fresh.relicLevels[RELIC_CHAIN_LIGHTNING]).toBe(0);
   });
 });
 
@@ -554,6 +634,10 @@ describe('Aether Spire — deterministic serialization <= 4 KB and render contra
 
     const gA = createGame();
     gA.loadDefaultState();
+    // Проверяем сериализацию нетривиального revivesLeft (например, 1 после двух возрождений)
+    const seeded = deserializeAetherState(gA.serializeState());
+    seeded.revivesLeft = 1;
+    gA.deserializeState(serializeAetherState(seeded));
     for (let i = 0; i < 65; i++) {
       gA.step(FIXED_DT, scripted(i));
     }
@@ -565,6 +649,7 @@ describe('Aether Spire — deterministic serialization <= 4 KB and render contra
     const gB = createGame();
     gB.deserializeState(snap);
     expect(gB.serializeState()).toEqual(snap);
+    expect(deserializeAetherState(gB.serializeState()).revivesLeft).toBe(1);
 
     for (let i = 0; i < 300; i++) {
       const inp = scripted(65 + i);

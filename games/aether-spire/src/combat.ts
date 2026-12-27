@@ -46,6 +46,7 @@ import {
 } from './relics';
 import {
   BIOME_COUNT,
+  MAX_AETHER_REVIVES,
   RELIC_CARD_RECTS,
   RELIC_COUNT,
   RESOLUTION_HEIGHT,
@@ -151,8 +152,8 @@ function getEnemyBaseStats(
   biome: BiomeId,
   isElite: boolean,
 ): { hp: number; radius: number; isBoss: boolean } {
-  // Крутой рост живучести по биомам (1.15 -> 1.65 -> 2.35), всё строго <= 2047 (11 бит в serialize.ts)
-  const biomeScale = biome === 0 ? 1.15 : biome === 1 ? 1.65 : 2.35;
+  // Сбалансированный рост живучести по биомам (1.0 -> 1.35 -> 1.85), всё строго <= 2047 (11 бит в serialize.ts)
+  const biomeScale = biome === 0 ? 1.0 : biome === 1 ? 1.35 : 1.85;
   let hp = 44;
   let radius = 0.62;
   let isBoss = false;
@@ -178,23 +179,23 @@ function getEnemyBaseStats(
       radius = 0.6;
       break;
     case 'bossWarden':
-      hp = 620;
+      hp = 510;
       radius = 1.25;
       isBoss = true;
       break;
     case 'bossColossus':
-      hp = 980;
+      hp = 780;
       radius = 1.38;
       isBoss = true;
       break;
     case 'bossArchon':
-      hp = 1420;
+      hp = 1120;
       radius = 1.25;
       isBoss = true;
       break;
   }
   if (isElite && !isBoss) {
-    hp = Math.round(hp * 1.95);
+    hp = Math.round(hp * 1.7);
     radius *= 1.15;
   }
   return { hp, radius, isBoss };
@@ -469,6 +470,7 @@ export function createInitialAetherState(seed = DEFAULT_SPIRE_SEED): AetherState
     transitionFlash: 0,
     score: 0,
     kills: 0,
+    revivesLeft: MAX_AETHER_REVIVES,
     nextEnemyId: 1,
     hero: {
       x: 0,
@@ -533,6 +535,48 @@ export function createInitialAetherState(seed = DEFAULT_SPIRE_SEED): AetherState
   setupRoom(state, 0, 0, true, rng);
   commitRng(state, rng);
   return state;
+}
+
+/**
+ * Тратит 1 Aether Revive и перезапускает ТЕКУЩУЮ комнату с полным HP/Эфиром
+ * и всеми собранными реликвиями и бонусами забега.
+ */
+export function reviveInCurrentRoom(state: AetherState): boolean {
+  if (state.revivesLeft <= 0) return false;
+  const rng = makeRng(state);
+  const wasAltarClaimed = state.altarClaimed;
+
+  state.revivesLeft = Math.max(0, state.revivesLeft - 1);
+  state.status = 'playing';
+
+  const h = state.hero;
+  h.hp = h.maxHp;
+  h.aether = h.maxAether;
+  h.aetherRegenTicks = 0;
+  h.aetherHitCounter = 0;
+  h.comboStep = 0;
+  h.comboWindowTicks = 0;
+  h.attackCd = 0;
+  h.attackBufferTicks = 0;
+  h.castCd = 0;
+  h.dashTicks = 0;
+  h.dashCd = 0;
+  h.invulnTicks = 0;
+  h.aegisCd = 0;
+  h.hurtFlash = 0;
+  h.healFlash = 18;
+  h.echoSlashTicks = 0;
+
+  setupRoom(state, state.biome, state.room, !wasAltarClaimed, rng);
+  state.altarClaimed = wasAltarClaimed;
+  state.safeTicks = state.biome === 0 && state.room === 0 ? 180 : 60;
+  state.transitionFlash = f32(0.65);
+  state.bannerText = `AETHER REVIVE — ${state.revivesLeft} LEFT`;
+  state.bannerTicks = 150;
+
+  commitRng(state, rng);
+  canonicalizeAetherState(state);
+  return true;
 }
 
 /** Приводит все непрерывные float-поля к float32 без -0 для 100% детерминизма сериализации. */
@@ -781,7 +825,7 @@ function damageEnemy(
       28,
     );
 
-    // Элиты роняют умеренную сферу лечения (+10 HP)
+    // Элиты роняют сферу лечения (+14 HP)
     if (e.isElite && !e.isBoss) {
       state.zones.push({
         kind: 'healOrb',
@@ -790,14 +834,14 @@ function damageEnemy(
         radius: 0.9,
         lifeTicks: 600,
         maxLife: 600,
-        damage: 10,
+        damage: 14,
       });
     }
 
-    // Синергия Vampiric Edge: убийство лечит героя (+2 HP за уровень)
+    // Синергия Vampiric Edge: убийство лечит героя (+3 HP за уровень)
     const vampLv = relicLevel(state.relicLevels, RELIC_VAMPIRIC_EDGE);
     if (vampLv > 0) {
-      h.hp = Math.min(h.maxHp, h.hp + 2 * vampLv);
+      h.hp = Math.min(h.maxHp, h.hp + 3 * vampLv);
       h.healFlash = 10;
     }
 
@@ -956,7 +1000,7 @@ function performMeleeSlash(
 
     // Синергия Vampiric Edge на финишере
     if (heavy && vampLv > 0) {
-      h.hp = Math.min(h.maxHp, h.hp + 2 * vampLv);
+      h.hp = Math.min(h.maxHp, h.hp + 3 * vampLv);
       h.healFlash = 10;
     }
   }
@@ -1150,7 +1194,7 @@ function updateEnemies(
               color: [0.84, 0.36, 1.0],
             });
             if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, bx1, bz1) < 0.88 * 0.88) {
-              damageHero(state, 24, events, rng);
+              damageHero(state, 19, events, rng);
             }
           }
         }
@@ -1420,7 +1464,7 @@ function executeEnemyAttack(
   const h = state.hero;
   const dirX = Math.cos(e.telegraphAngle);
   const dirZ = Math.sin(e.telegraphAngle);
-  const biomeDmgScale = state.biome === 0 ? 1.0 : state.biome === 1 ? 1.24 : 1.48;
+  const biomeDmgScale = state.biome === 0 ? 1.0 : state.biome === 1 ? 1.16 : 1.32;
   const scaledDmg = (base: number): number => Math.round(base * biomeDmgScale);
 
   if (e.archetype === 'skitter') {
@@ -1431,7 +1475,7 @@ function executeEnemyAttack(
       layout,
     );
     if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, nx, nz) < 1.0 * 1.0) {
-      damageHero(state, scaledDmg(e.isElite ? 22 : 16), events, rng);
+      damageHero(state, scaledDmg(e.isElite ? 18 : 13), events, rng);
     }
     e.x = nx;
     e.z = nz;
@@ -1445,7 +1489,7 @@ function executeEnemyAttack(
     const endZ = e.z + dirZ * 7.4;
     const [nx, nz] = resolveArenaCollision(endX, endZ, getEnemyRadius(e), layout);
     if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, nx, nz) < 1.22 * 1.22) {
-      damageHero(state, scaledDmg(e.isElite ? 29 : 22), events, rng);
+      damageHero(state, scaledDmg(e.isElite ? 24 : 18), events, rng);
     }
     e.x = nx;
     e.z = nz;
@@ -1468,7 +1512,7 @@ function executeEnemyAttack(
         vx: f32(Math.cos(a) * projSpd),
         vz: f32(Math.sin(a) * projSpd),
         radius: 0.37,
-        damage: scaledDmg(e.isElite ? 19 : 15),
+        damage: scaledDmg(e.isElite ? 16 : 12),
         lifeTicks: 115,
         bouncesLeft: 0,
         colorKind: 2,
@@ -1485,7 +1529,7 @@ function executeEnemyAttack(
     if (e.attackKind === 0) {
       const d = Math.hypot(h.x - e.x, h.z - e.z);
       if (d >= 1.5 && d <= 5.4) {
-        damageHero(state, scaledDmg(e.isElite ? 24 : 19), events, rng);
+        damageHero(state, scaledDmg(e.isElite ? 20 : 16), events, rng);
       }
       burstParticles(state, rng, e.x, 0.5, e.z, 16, 6.0, 0.2, [0.95, 0.32, 0.26], 2.6, 20);
       events.push({ type: 'nova', intensity: 0.65 });
@@ -1501,7 +1545,7 @@ function executeEnemyAttack(
           vx: f32(Math.cos(a) * projSpd),
           vz: f32(Math.sin(a) * projSpd),
           radius: 0.37,
-          damage: scaledDmg(e.isElite ? 20 : 16),
+          damage: scaledDmg(e.isElite ? 16 : 13),
           lifeTicks: 115,
           bouncesLeft: 0,
           colorKind: 2,
@@ -1517,7 +1561,7 @@ function executeEnemyAttack(
   if (e.archetype === 'reaper') {
     const d = Math.hypot(h.x - e.x, h.z - e.z);
     if (d <= 2.65) {
-      damageHero(state, scaledDmg(e.isElite ? 27 : 21), events, rng);
+      damageHero(state, scaledDmg(e.isElite ? 22 : 17), events, rng);
     }
     state.slashes.push({
       x: e.x,
@@ -1543,7 +1587,7 @@ function executeEnemyAttack(
       const outer = e.bossPhase >= 2 ? 8.0 : 6.4;
       const d = Math.hypot(h.x - e.x, h.z - e.z);
       if (d >= 1.5 && d <= outer) {
-        damageHero(state, 24, events, rng);
+        damageHero(state, 20, events, rng);
       }
       const bolts = e.bossPhase >= 2 ? 12 : 8;
       for (let i = 0; i < bolts; i++) {
@@ -1555,7 +1599,7 @@ function executeEnemyAttack(
           vx: f32(Math.cos(a) * 11.6),
           vz: f32(Math.sin(a) * 11.6),
           radius: 0.4,
-          damage: 17,
+          damage: 14,
           lifeTicks: 120,
           bouncesLeft: 0,
           colorKind: 3,
@@ -1574,7 +1618,7 @@ function executeEnemyAttack(
         layout,
       );
       if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, nx, nz) < 1.55 * 1.55) {
-        damageHero(state, 28, events, rng);
+        damageHero(state, 23, events, rng);
       }
       e.x = nx;
       e.z = nz;
@@ -1583,7 +1627,7 @@ function executeEnemyAttack(
     } else {
       // Фаза 2: приливной удар + призыв 2 стражей + радиальные брызги
       if (Math.hypot(h.x - e.x, h.z - e.z) <= 4.5) {
-        damageHero(state, 25, events, rng);
+        damageHero(state, 20, events, rng);
       }
       for (let i = 0; i < 6; i++) {
         const a = (i * TAU) / 6 + 0.25;
@@ -1594,7 +1638,7 @@ function executeEnemyAttack(
           vx: f32(Math.cos(a) * 10.8),
           vz: f32(Math.sin(a) * 10.8),
           radius: 0.38,
-          damage: 16,
+          damage: 13,
           lifeTicks: 115,
           bouncesLeft: 0,
           colorKind: 3,
@@ -1618,7 +1662,7 @@ function executeEnemyAttack(
   if (e.archetype === 'bossColossus') {
     if (e.attackKind === 0) {
       if (Math.hypot(h.x - e.x, h.z - e.z) <= 5.0) {
-        damageHero(state, 30, events, rng);
+        damageHero(state, 24, events, rng);
       }
       const count = e.bossPhase >= 2 ? 14 : 10;
       for (let i = 0; i < count; i++) {
@@ -1630,7 +1674,7 @@ function executeEnemyAttack(
           vx: f32(Math.cos(a) * 12.6),
           vz: f32(Math.sin(a) * 12.6),
           radius: 0.42,
-          damage: 20,
+          damage: 16,
           lifeTicks: 120,
           bouncesLeft: 0,
           colorKind: 3,
@@ -1660,7 +1704,7 @@ function executeEnemyAttack(
           color: [1.0, 0.48, 0.14],
         });
         if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, bx1, bz1) < 1.28 * 1.28) {
-          damageHero(state, 32, events, rng);
+          damageHero(state, 26, events, rng);
         }
       }
       state.shakeMag = Math.max(state.shakeMag, 0.42);
@@ -1668,7 +1712,7 @@ function executeEnemyAttack(
     } else {
       // Падающие метеоры по области телеграфа + 6 огненных осколков во все стороны
       if (Math.hypot(h.x - e.telegraphX, h.z - e.telegraphZ) <= 3.2) {
-        damageHero(state, 28, events, rng);
+        damageHero(state, 22, events, rng);
       }
       for (let i = 0; i < 6; i++) {
         const a = (i * TAU) / 6;
@@ -1679,7 +1723,7 @@ function executeEnemyAttack(
           vx: f32(Math.cos(a) * 10.6),
           vz: f32(Math.sin(a) * 10.6),
           radius: 0.36,
-          damage: 18,
+          damage: 15,
           lifeTicks: 100,
           bouncesLeft: 0,
           colorKind: 3,
@@ -1720,7 +1764,7 @@ function executeEnemyAttack(
           vx: f32(Math.cos(a) * 13.6),
           vz: f32(Math.sin(a) * 13.6),
           radius: 0.4,
-          damage: 21,
+          damage: 17,
           lifeTicks: 130,
           bouncesLeft: 0,
           colorKind: 3,
@@ -1730,7 +1774,7 @@ function executeEnemyAttack(
       events.push({ type: 'cast', intensity: 0.95 });
     } else if (e.attackKind === 2) {
       if (Math.hypot(h.x - e.telegraphX, h.z - e.telegraphZ) <= 3.2) {
-        damageHero(state, 28, events, rng);
+        damageHero(state, 23, events, rng);
       }
       for (let i = 0; i < 8; i++) {
         const a = (i * TAU) / 8 + 0.2;
@@ -1741,7 +1785,7 @@ function executeEnemyAttack(
           vx: f32(Math.cos(a) * 11.4),
           vz: f32(Math.sin(a) * 11.4),
           radius: 0.36,
-          damage: 19,
+          damage: 15,
           lifeTicks: 110,
           bouncesLeft: 0,
           colorKind: 3,
@@ -1984,10 +2028,19 @@ function applyPortalTransition(
   if (reward === 'forge') {
     h.damageBonusPct += 18;
     h.aether = h.maxAether;
-  } else if (reward === 'sanctuary') {
-    h.hp = Math.min(h.maxHp, h.hp + Math.round(h.maxHp * 0.3));
+  }
+
+  // Восстановление HP между комнатами: щедрый Sanctuary (+45%), переход в новый биом (+35%), обычный переход (+15%)
+  const healRatio = reward === 'sanctuary' ? 0.45 : reward === 'nextBiome' ? 0.35 : 0.15;
+  const prevHp = h.hp;
+  h.hp = Math.min(h.maxHp, h.hp + Math.round(h.maxHp * healRatio));
+  if (reward === 'sanctuary' || reward === 'nextBiome') {
     h.aegisCd = 0;
-    h.healFlash = 22;
+    if (reward === 'nextBiome') h.aether = h.maxAether;
+  }
+  if (h.hp > prevHp) {
+    h.healFlash = reward === 'sanctuary' ? 22 : 14;
+    events.push({ type: 'heal', intensity: reward === 'sanctuary' ? 0.85 : 0.55 });
   }
 
   let nextBiome = state.biome;
@@ -2399,7 +2452,7 @@ export function stepAether(
     for (const hz of layout.hazards) {
       if (hz.kind !== 'lava') continue;
       if (Math.abs(h.x - hz.x) <= hz.hw && Math.abs(h.z - hz.z) <= hz.hd) {
-        damageHero(state, 12, events, rng);
+        damageHero(state, 10, events, rng);
         break;
       }
     }

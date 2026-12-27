@@ -11,7 +11,8 @@ export type RgbTuple = readonly [number, number, number];
 
 export const RESOLUTION_WIDTH = 960;
 export const RESOLUTION_HEIGHT = 540;
-export const AETHER_STATE_VERSION = 1;
+export const AETHER_STATE_VERSION = 2;
+export const MAX_AETHER_REVIVES = 3;
 
 export const BIOME_COUNT = 3;
 export const ROOMS_PER_BIOME = 4;
@@ -525,6 +526,8 @@ export interface AetherState {
   transitionFlash: number;
   score: number;
   kills: number;
+  /** Оставшиеся попытки возрождения в текущей комнате с сохранением реликвий (0..3). */
+  revivesLeft: number;
   nextEnemyId: number;
   hero: HeroState;
   /** Уровни 16 реликвий (0 = нет, 1..3 = уровень). */

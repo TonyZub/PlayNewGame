@@ -7,6 +7,7 @@ import { BitReader, BitWriter } from '@playnewgame/cartridge-core';
 import { canonicalizeAetherState } from './combat';
 import {
   AETHER_STATE_VERSION,
+  MAX_AETHER_REVIVES,
   RELIC_COUNT,
   type AetherState,
   type BiomeId,
@@ -198,13 +199,14 @@ export function serializeAetherState(state: AetherState): Uint8Array {
     w.writeBits(clampUInt(z.damage, 8), 8);
   }
 
-  // Камера и фронты ввода
+  // Камера, фронты ввода и оставшиеся возрождения (2 бита: 0..3)
   w.writeFloat32(state.camX);
   w.writeFloat32(state.camZ);
   w.writeFloat32(state.prevCamX);
   w.writeFloat32(state.prevCamZ);
   w.writeBits(state.prevButtons & 0xff, 8);
   w.writeBits(state.prevKeysMask & 0xff, 8);
+  w.writeBits(clampUInt(state.revivesLeft, 2), 2);
 
   return w.toUint8Array();
 }
@@ -212,7 +214,7 @@ export function serializeAetherState(state: AetherState): Uint8Array {
 export function deserializeAetherState(bytes: Uint8Array): AetherState {
   const r = new BitReader(bytes);
   const version = r.readBits(8);
-  if (version !== AETHER_STATE_VERSION) {
+  if (version !== 1 && version !== AETHER_STATE_VERSION) {
     throw new Error(`Unsupported Aether Spire state version: ${version}`);
   }
 
@@ -365,6 +367,7 @@ export function deserializeAetherState(bytes: Uint8Array): AetherState {
   const prevCamZ = r.readFloat32();
   const prevButtons = r.readBits(8);
   const prevKeysMask = r.readBits(8);
+  const revivesLeft = version >= 2 ? r.readBits(2) : MAX_AETHER_REVIVES;
 
   const state: AetherState = {
     seed,
@@ -382,6 +385,7 @@ export function deserializeAetherState(bytes: Uint8Array): AetherState {
     transitionFlash,
     score,
     kills,
+    revivesLeft,
     nextEnemyId,
     hero,
     relicLevels,

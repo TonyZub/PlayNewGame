@@ -152,49 +152,50 @@ function getEnemyBaseStats(
   biome: BiomeId,
   isElite: boolean,
 ): { hp: number; radius: number; isBoss: boolean } {
-  const biomeScale = 1 + biome * 0.28;
-  let hp = 40;
+  // Крутой рост живучести по биомам (1.15 -> 1.65 -> 2.35), всё строго <= 2047 (11 бит в serialize.ts)
+  const biomeScale = biome === 0 ? 1.15 : biome === 1 ? 1.65 : 2.35;
+  let hp = 44;
   let radius = 0.62;
   let isBoss = false;
   switch (archetype) {
     case 'skitter':
-      hp = Math.round(32 * biomeScale);
+      hp = Math.round(38 * biomeScale);
       radius = 0.54;
       break;
     case 'sentinel':
-      hp = Math.round(74 * biomeScale);
+      hp = Math.round(86 * biomeScale);
       radius = 0.72;
       break;
     case 'arcanist':
-      hp = Math.round(48 * biomeScale);
+      hp = Math.round(58 * biomeScale);
       radius = 0.6;
       break;
     case 'obelisk':
-      hp = Math.round(68 * biomeScale);
+      hp = Math.round(82 * biomeScale);
       radius = 0.74;
       break;
     case 'reaper':
-      hp = Math.round(56 * biomeScale);
+      hp = Math.round(68 * biomeScale);
       radius = 0.6;
       break;
     case 'bossWarden':
-      hp = 420;
+      hp = 620;
       radius = 1.25;
       isBoss = true;
       break;
     case 'bossColossus':
-      hp = 560;
+      hp = 980;
       radius = 1.38;
       isBoss = true;
       break;
     case 'bossArchon':
-      hp = 720;
+      hp = 1420;
       radius = 1.25;
       isBoss = true;
       break;
   }
   if (isElite && !isBoss) {
-    hp = Math.round(hp * 1.7);
+    hp = Math.round(hp * 1.95);
     radius *= 1.15;
   }
   return { hp, radius, isBoss };
@@ -333,7 +334,7 @@ function createEnemy(
     maxHp: stats.hp,
     bossPhase: 1,
     aiState: 'chase',
-    aiTimer: stats.isBoss ? 55 : 25 + rng.int(0, 35),
+    aiTimer: stats.isBoss ? 34 : 16 + rng.int(0, 22),
     attackKind: 0,
     telegraphX: f32(x),
     telegraphZ: f32(z),
@@ -403,8 +404,8 @@ function setupRoom(
   state.hero.dashTicks = 0;
   state.hero.echoSlashTicks = 0;
 
-  // Стартовая защита 3.5 сек в комнате 1-1 (обеспечивает безопасные 300 тиков на старте)
-  state.safeTicks = biome === 0 && room === 0 ? 220 : 45;
+  // Стартовая защита 3.6 сек в комнате 1-1 (обеспечивает безопасные первые 2-3+ сек и 300 idle тиков)
+  state.safeTicks = biome === 0 && room === 0 ? 216 : 36;
 
   const rewards = getNextPortalRewards(biome, room);
   state.portals = [
@@ -591,8 +592,8 @@ export function grantRelic(
   const h = state.hero;
 
   if (id === RELIC_IRON_WILL) {
-    h.maxHp += 35;
-    h.hp = Math.min(h.maxHp, h.hp + 35);
+    h.maxHp += 25;
+    h.hp = Math.min(h.maxHp, h.hp + 25);
     h.healFlash = 18;
   } else if (id === RELIC_AETHER_SURGE) {
     h.maxAether = Math.min(7, h.maxAether + 2);
@@ -644,11 +645,11 @@ function damageEnemy(
   const h = state.hero;
   let dmg = rawDamage * (1 + h.damageBonusPct * 0.01);
 
-  // Синергия Executioner: +60% крит по врагам < 45% HP или под замедлением/горением
+  // Синергия Executioner: +42% крит по врагам < 40% HP или под замедлением/горением
   const execLv = relicLevel(state.relicLevels, RELIC_EXECUTIONER);
   let isCrit = false;
-  if (execLv > 0 && (e.hp <= e.maxHp * 0.45 || e.chillTicks > 0 || e.burnTicks > 0)) {
-    dmg *= 1 + 0.6 + (execLv - 1) * 0.25;
+  if (execLv > 0 && (e.hp <= e.maxHp * 0.4 || e.chillTicks > 0 || e.burnTicks > 0)) {
+    dmg *= 1 + 0.42 + (execLv - 1) * 0.18;
     isCrit = true;
   }
 
@@ -714,7 +715,7 @@ function damageEnemy(
         color: [0.42, 0.9, 1.0],
       });
       events.push({ type: 'lightning', intensity: 0.55 });
-      damageEnemy(state, next, 12 + (chainLv - 1) * 6, 0, 0, 'relic', false, events, rng, layout);
+      damageEnemy(state, next, 10 + (chainLv - 1) * 4, 0, 0, 'relic', false, events, rng, layout);
       cur = next;
     }
   }
@@ -756,7 +757,7 @@ function damageEnemy(
       28,
     );
 
-    // Элиты гарантированно роняют сферу лечения
+    // Элиты роняют умеренную сферу лечения (+10 HP)
     if (e.isElite && !e.isBoss) {
       state.zones.push({
         kind: 'healOrb',
@@ -765,14 +766,14 @@ function damageEnemy(
         radius: 0.9,
         lifeTicks: 600,
         maxLife: 600,
-        damage: 18,
+        damage: 10,
       });
     }
 
-    // Синергия Vampiric Edge: убийство лечит героя
+    // Синергия Vampiric Edge: убийство лечит героя (+2 HP за уровень)
     const vampLv = relicLevel(state.relicLevels, RELIC_VAMPIRIC_EDGE);
     if (vampLv > 0) {
-      h.hp = Math.min(h.maxHp, h.hp + 4 * vampLv);
+      h.hp = Math.min(h.maxHp, h.hp + 2 * vampLv);
       h.healFlash = 10;
     }
 
@@ -792,7 +793,7 @@ function damageEnemy(
           damageEnemy(
             state,
             other,
-            18 + (soulLv - 1) * 7,
+            14 + (soulLv - 1) * 5,
             d > 0.01 ? dx / d : 0,
             d > 0.01 ? dz / d : 0,
             'relic',
@@ -824,25 +825,25 @@ function damageHero(
   const h = state.hero;
   if (state.status !== 'playing' || state.safeTicks > 0 || h.invulnTicks > 0) return;
 
-  // Синергия Aegis Shield: поглощает 1 удар каждые 12 секунд
+  // Синергия Aegis Shield: поглощает 1 удар каждые 18 секунд
   const aegisLv = relicLevel(state.relicLevels, RELIC_AEGIS_SHIELD);
   if (aegisLv > 0 && h.aegisCd === 0) {
-    h.aegisCd = Math.max(360, 720 - (aegisLv - 1) * 150);
-    h.invulnTicks = 28;
+    h.aegisCd = Math.max(600, 1080 - (aegisLv - 1) * 210);
+    h.invulnTicks = 20;
     state.shakeMag = Math.max(state.shakeMag, 0.26);
     events.push({ type: 'shieldBreak', intensity: 0.85 });
     burstParticles(state, rng, h.x, 1.1, h.z, 18, 5.4, 0.22, [0.95, 0.88, 0.42], 3.0, 24);
     return;
   }
 
-  // Синергия Iron Will: -20% входящего урона (до -45%)
+  // Синергия Iron Will: -14% входящего урона (до -35%)
   const ironLv = relicLevel(state.relicLevels, RELIC_IRON_WILL);
-  const mult = Math.max(0.55, 1 - ironLv * 0.2);
+  const mult = Math.max(0.65, 1 - ironLv * 0.14);
   const dmg = Math.max(1, Math.round(rawDamage * mult));
 
   h.hp = Math.max(0, h.hp - dmg);
   h.hurtFlash = 16;
-  h.invulnTicks = 26;
+  h.invulnTicks = 18;
   state.shakeMag = Math.max(state.shakeMag, 0.38);
   events.push({ type: 'hurt', intensity: 0.9 });
   burstParticles(state, rng, h.x, 1.0, h.z, 12, 4.4, 0.18, [1.0, 0.2, 0.26], 2.5, 20);
@@ -931,7 +932,7 @@ function performMeleeSlash(
 
     // Синергия Vampiric Edge на финишере
     if (heavy && vampLv > 0) {
-      h.hp = Math.min(h.maxHp, h.hp + 3 * vampLv);
+      h.hp = Math.min(h.maxHp, h.hp + 2 * vampLv);
       h.healFlash = 10;
     }
   }
@@ -941,7 +942,7 @@ function performMeleeSlash(
   if (!isEcho && twinLv > 0) {
     h.echoSlashTicks = 7;
     h.echoSlashAngle = f32(angle);
-    h.echoSlashDamage = Math.round(baseDamage * (0.55 + (twinLv - 1) * 0.15));
+    h.echoSlashDamage = Math.round(baseDamage * (0.42 + (twinLv - 1) * 0.12));
     h.echoSlashHeavy = heavy;
   }
 }
@@ -956,12 +957,13 @@ function performAetherCast(
   if (h.aether <= 0 || h.castCd > 0) return;
 
   h.aether--;
-  h.castCd = 16;
+  h.castCd = 18;
   const surgeLv = relicLevel(state.relicLevels, RELIC_AETHER_SURGE);
   const splitLv = relicLevel(state.relicLevels, RELIC_PRISM_SPLIT);
   const ricoLv = relicLevel(state.relicLevels, RELIC_RICOCHET_BOLT);
 
-  const damage = Math.round(28 * (1 + surgeLv * 0.35));
+  const splitPenalty = splitLv > 0 ? 0.78 : 1.0;
+  const damage = Math.round(25 * (1 + surgeLv * 0.25) * splitPenalty);
   const boltCount = splitLv === 0 ? 1 : splitLv === 1 ? 3 : 5;
   const spread = 0.22;
   const speed = 19.5;
@@ -1050,8 +1052,9 @@ function updateEnemies(
 
     if (e.hp <= 0) continue;
 
-    const slowMult = e.chillTicks > 0 ? 0.55 : 1.0;
-    const eliteTempo = e.isElite ? 0.85 : 1.0;
+    const slowMult = e.chillTicks > 0 ? 0.58 : 1.0;
+    const eliteTempo = e.isElite ? 0.76 : 1.0;
+    const biomeTempo = state.biome === 0 ? 1.0 : state.biome === 1 ? 0.88 : 0.78;
     const dx = h.x - e.x;
     const dz = h.z - e.z;
     const dist = Math.hypot(dx, dz) || 0.001;
@@ -1079,7 +1082,9 @@ function updateEnemies(
       }
       if (e.aiTimer <= 0) {
         e.aiState = 'chase';
-        e.aiTimer = e.isBoss ? 36 : Math.round(32 * eliteTempo);
+        e.aiTimer = e.isBoss
+          ? Math.max(12, 20 - state.biome * 3)
+          : Math.max(10, Math.round((20 - state.biome * 3) * eliteTempo));
       }
       continue;
     }
@@ -1089,10 +1094,10 @@ function updateEnemies(
       // Вращающиеся орбитальные лучи Архонта активны прямо во время каста!
       if (e.archetype === 'bossArchon' && e.attackKind === 1) {
         const beamCount = e.bossPhase >= 3 ? 3 : 2;
-        const rotSpd = e.bossPhase >= 3 ? 1.05 : 0.8;
+        const rotSpd = e.bossPhase >= 3 ? 1.38 : 1.05;
         e.orbitBeamAngle = f32(wrapAngle(e.orbitBeamAngle + rotSpd * dt * slowMult));
-        // После первых 24 тиков телеграфа лучи наносят урон!
-        const activeBeam = e.telegraphDuration - e.aiTimer >= 24;
+        // После первых 18 тиков телеграфа лучи наносят урон!
+        const activeBeam = e.telegraphDuration - e.aiTimer >= 18;
         if (activeBeam) {
           for (let b = 0; b < beamCount; b++) {
             const ba = e.orbitBeamAngle + (b * TAU) / beamCount;
@@ -1105,13 +1110,13 @@ function updateEnemies(
               x1: bx1,
               y1: 1.0,
               z1: bz1,
-              width: 0.24,
+              width: 0.26,
               age: 0,
               maxAge: 2,
               color: [0.84, 0.36, 1.0],
             });
-            if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, bx1, bz1) < 0.82 * 0.82) {
-              damageHero(state, 16, events, rng);
+            if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, bx1, bz1) < 0.88 * 0.88) {
+              damageHero(state, 24, events, rng);
             }
           }
         }
@@ -1132,26 +1137,26 @@ function updateEnemies(
     let moveSpd = 0;
     let preferredDist = 1.6;
     if (e.archetype === 'skitter') {
-      moveSpd = 4.6;
+      moveSpd = 5.5 + state.biome * 0.45;
       preferredDist = 1.8;
     } else if (e.archetype === 'sentinel') {
-      moveSpd = 2.7;
-      preferredDist = 4.5;
+      moveSpd = 3.4 + state.biome * 0.3;
+      preferredDist = 4.6;
     } else if (e.archetype === 'arcanist') {
-      moveSpd = 2.8;
-      preferredDist = 6.2;
-    } else if (e.archetype === 'reaper') {
-      moveSpd = 3.8;
-      preferredDist = 5.5;
-    } else if (e.archetype === 'bossWarden') {
-      moveSpd = 3.1 + (e.bossPhase - 1) * 0.6;
-      preferredDist = 4.5;
-    } else if (e.archetype === 'bossColossus') {
-      moveSpd = 2.4 + (e.bossPhase - 1) * 0.5;
-      preferredDist = 4.2;
-    } else if (e.archetype === 'bossArchon') {
-      moveSpd = 3.0;
+      moveSpd = 3.3 + state.biome * 0.25;
       preferredDist = 6.0;
+    } else if (e.archetype === 'reaper') {
+      moveSpd = 4.6 + state.biome * 0.35;
+      preferredDist = 5.2;
+    } else if (e.archetype === 'bossWarden') {
+      moveSpd = 3.8 + (e.bossPhase - 1) * 0.85;
+      preferredDist = 4.2;
+    } else if (e.archetype === 'bossColossus') {
+      moveSpd = 3.1 + (e.bossPhase - 1) * 0.75;
+      preferredDist = 3.9;
+    } else if (e.archetype === 'bossArchon') {
+      moveSpd = 3.8 + (e.bossPhase - 1) * 0.45;
+      preferredDist = 5.6;
     }
 
     if (moveSpd > 0) {
@@ -1173,7 +1178,7 @@ function updateEnemies(
 
     // Старт телеграфа атаки
     if (e.aiTimer <= 0) {
-      startEnemyWindup(state, e, dist, angToHero, eliteTempo, layout, rng);
+      startEnemyWindup(state, e, dist, angToHero, eliteTempo * biomeTempo, layout, rng);
     }
   }
 
@@ -1217,20 +1222,20 @@ function startEnemyWindup(
   e: EnemyState,
   dist: number,
   angToHero: number,
-  eliteTempo: number,
+  tempo: number,
   layout: RoomLayout,
   rng: Prng,
 ): void {
   const h = state.hero;
 
   if (e.archetype === 'skitter') {
-    if (dist > 3.8) {
-      e.aiTimer = 14;
+    if (dist > 4.2) {
+      e.aiTimer = 10;
       return;
     }
     e.aiState = 'windup';
     e.attackKind = 0;
-    e.telegraphDuration = Math.round(24 * eliteTempo);
+    e.telegraphDuration = Math.max(13, Math.round(18 * tempo));
     e.aiTimer = e.telegraphDuration;
     e.telegraphX = e.x;
     e.telegraphZ = e.z;
@@ -1239,13 +1244,13 @@ function startEnemyWindup(
   }
 
   if (e.archetype === 'sentinel') {
-    if (dist > 8.5) {
-      e.aiTimer = 18;
+    if (dist > 9.2) {
+      e.aiTimer = 12;
       return;
     }
     e.aiState = 'windup';
     e.attackKind = 0;
-    e.telegraphDuration = Math.round(38 * eliteTempo);
+    e.telegraphDuration = Math.max(20, Math.round(28 * tempo));
     e.aiTimer = e.telegraphDuration;
     e.telegraphX = e.x;
     e.telegraphZ = e.z;
@@ -1256,7 +1261,7 @@ function startEnemyWindup(
   if (e.archetype === 'arcanist') {
     e.aiState = 'windup';
     e.attackKind = 0;
-    e.telegraphDuration = Math.round(34 * eliteTempo);
+    e.telegraphDuration = Math.max(18, Math.round(25 * tempo));
     e.aiTimer = e.telegraphDuration;
     e.telegraphX = e.x;
     e.telegraphZ = e.z;
@@ -1267,7 +1272,7 @@ function startEnemyWindup(
   if (e.archetype === 'obelisk') {
     e.aiState = 'windup';
     e.attackKind = (e.attackKind + 1) % 2;
-    e.telegraphDuration = Math.round((e.attackKind === 0 ? 44 : 48) * eliteTempo);
+    e.telegraphDuration = Math.max(22, Math.round((e.attackKind === 0 ? 32 : 34) * tempo));
     e.aiTimer = e.telegraphDuration;
     e.telegraphX = e.x;
     e.telegraphZ = e.z;
@@ -1277,8 +1282,8 @@ function startEnemyWindup(
 
   if (e.archetype === 'reaper') {
     // Телепортируемся за спину героя с чётким фиолетовым кругом-телеграфом!
-    const behindX = h.x - Math.cos(h.facing) * 2.3;
-    const behindZ = h.z - Math.sin(h.facing) * 2.3;
+    const behindX = h.x - Math.cos(h.facing) * 2.2;
+    const behindZ = h.z - Math.sin(h.facing) * 2.2;
     const [tx, tz] = resolveArenaCollision(behindX, behindZ, getEnemyRadius(e), layout);
     burstParticles(state, rng, e.x, 1.1, e.z, 8, 3.2, 0.18, [0.74, 0.32, 1.0], 2.5, 16);
     e.x = tx;
@@ -1288,7 +1293,7 @@ function startEnemyWindup(
     e.facing = f32(Math.atan2(h.z - tz, h.x - tx));
     e.aiState = 'windup';
     e.attackKind = 0;
-    e.telegraphDuration = Math.round(32 * eliteTempo);
+    e.telegraphDuration = Math.max(18, Math.round(24 * tempo));
     e.aiTimer = e.telegraphDuration;
     e.telegraphX = tx;
     e.telegraphZ = tz;
@@ -1304,25 +1309,29 @@ function startEnemyWindup(
     e.telegraphX = e.x;
     e.telegraphZ = e.z;
     e.telegraphAngle = f32(angToHero);
-    e.telegraphDuration = e.attackKind === 0 ? 42 : e.attackKind === 1 ? 38 : 48;
+    const phaseMul = e.bossPhase >= 2 ? 0.85 : 1.0;
+    e.telegraphDuration = Math.round(
+      (e.attackKind === 0 ? 32 : e.attackKind === 1 ? 29 : 34) * phaseMul,
+    );
     e.aiTimer = e.telegraphDuration;
     return;
   }
 
-  // Босс 2: Cinder Colossus (2 фазы: AoE удар, огненный луч, падающие метеоры)
+  // Босс 2: Cinder Colossus (2 фазы: AoE удар, огненные лучи, метеоры с осколками)
   if (e.archetype === 'bossColossus') {
     const patterns = e.bossPhase >= 2 ? 3 : 2;
     e.attackKind = (e.attackKind + 1) % patterns;
     e.aiState = 'windup';
     e.telegraphAngle = f32(angToHero);
+    const phaseMul = e.bossPhase >= 2 ? 0.85 : 1.0;
     if (e.attackKind === 2) {
       e.telegraphX = h.x;
       e.telegraphZ = h.z;
-      e.telegraphDuration = 40;
+      e.telegraphDuration = Math.round(29 * phaseMul);
     } else {
       e.telegraphX = e.x;
       e.telegraphZ = e.z;
-      e.telegraphDuration = e.attackKind === 0 ? 44 : 42;
+      e.telegraphDuration = Math.round((e.attackKind === 0 ? 32 : 30) * phaseMul);
     }
     e.aiTimer = e.telegraphDuration;
     return;
@@ -1349,19 +1358,19 @@ function startEnemyWindup(
       e.telegraphX = tx;
       e.telegraphZ = tz;
       e.telegraphAngle = f32(Math.atan2(h.z - tz, h.x - tx));
-      e.telegraphDuration = 34;
+      e.telegraphDuration = e.bossPhase >= 3 ? 22 : 26;
     } else if (e.attackKind === 1) {
-      // Вращающиеся орбитальные лучи (24 тика телеграф + 72 тика вращения!)
+      // Вращающиеся орбитальные лучи (18 тиков телеграф + 86 тиков вращения!)
       e.orbitBeamAngle = f32(angToHero + 0.5);
       e.telegraphX = e.x;
       e.telegraphZ = e.z;
       e.telegraphAngle = e.orbitBeamAngle;
-      e.telegraphDuration = 96;
+      e.telegraphDuration = 104;
     } else {
       e.telegraphX = h.x;
       e.telegraphZ = h.z;
       e.telegraphAngle = f32(angToHero);
-      e.telegraphDuration = 38;
+      e.telegraphDuration = e.bossPhase >= 3 ? 24 : 28;
     }
     e.aiTimer = e.telegraphDuration;
   }
@@ -1377,53 +1386,56 @@ function executeEnemyAttack(
   const h = state.hero;
   const dirX = Math.cos(e.telegraphAngle);
   const dirZ = Math.sin(e.telegraphAngle);
+  const biomeDmgScale = state.biome === 0 ? 1.0 : state.biome === 1 ? 1.24 : 1.48;
+  const scaledDmg = (base: number): number => Math.round(base * biomeDmgScale);
 
   if (e.archetype === 'skitter') {
     const [nx, nz] = resolveArenaCollision(
-      e.x + dirX * 2.5,
-      e.z + dirZ * 2.5,
+      e.x + dirX * 3.1,
+      e.z + dirZ * 3.1,
       getEnemyRadius(e),
       layout,
     );
-    if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, nx, nz) < 0.95 * 0.95) {
-      damageHero(state, e.isElite ? 16 : 12, events, rng);
+    if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, nx, nz) < 1.0 * 1.0) {
+      damageHero(state, scaledDmg(e.isElite ? 22 : 16), events, rng);
     }
     e.x = nx;
     e.z = nz;
     e.aiState = 'recover';
-    e.aiTimer = 26;
+    e.aiTimer = 17;
     return;
   }
 
   if (e.archetype === 'sentinel') {
-    const endX = e.x + dirX * 6.5;
-    const endZ = e.z + dirZ * 6.5;
+    const endX = e.x + dirX * 7.4;
+    const endZ = e.z + dirZ * 7.4;
     const [nx, nz] = resolveArenaCollision(endX, endZ, getEnemyRadius(e), layout);
-    if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, nx, nz) < 1.15 * 1.15) {
-      damageHero(state, e.isElite ? 22 : 16, events, rng);
+    if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, nx, nz) < 1.22 * 1.22) {
+      damageHero(state, scaledDmg(e.isElite ? 29 : 22), events, rng);
     }
     e.x = nx;
     e.z = nz;
-    state.shakeMag = Math.max(state.shakeMag, 0.22);
+    state.shakeMag = Math.max(state.shakeMag, 0.24);
     burstParticles(state, rng, nx, 0.8, nz, 10, 3.8, 0.18, [1.0, 0.56, 0.2], 2.2, 18);
     e.aiState = 'recover';
-    e.aiTimer = 38;
+    e.aiTimer = 24;
     return;
   }
 
   if (e.archetype === 'arcanist') {
-    const count = e.isElite ? 5 : 3;
+    const count = e.isElite ? 6 : state.biome >= 2 ? 5 : 4;
+    const projSpd = 12.4 + state.biome * 1.1;
     for (let i = 0; i < count; i++) {
-      const a = e.telegraphAngle + (i - (count - 1) * 0.5) * 0.26;
+      const a = e.telegraphAngle + (i - (count - 1) * 0.5) * 0.23;
       state.projectiles.push({
         fromHero: false,
         x: f32(e.x + Math.cos(a) * 0.7),
         z: f32(e.z + Math.sin(a) * 0.7),
-        vx: f32(Math.cos(a) * 9.2),
-        vz: f32(Math.sin(a) * 9.2),
-        radius: 0.36,
-        damage: e.isElite ? 15 : 12,
-        lifeTicks: 110,
+        vx: f32(Math.cos(a) * projSpd),
+        vz: f32(Math.sin(a) * projSpd),
+        radius: 0.37,
+        damage: scaledDmg(e.isElite ? 19 : 15),
+        lifeTicks: 115,
         bouncesLeft: 0,
         colorKind: 2,
         lastHitEnemyId: -1,
@@ -1431,30 +1443,32 @@ function executeEnemyAttack(
     }
     events.push({ type: 'cast', intensity: 0.5, pitch: 0.75 });
     e.aiState = 'recover';
-    e.aiTimer = 40;
+    e.aiTimer = 26;
     return;
   }
 
   if (e.archetype === 'obelisk') {
     if (e.attackKind === 0) {
       const d = Math.hypot(h.x - e.x, h.z - e.z);
-      if (d >= 1.6 && d <= 5.2) {
-        damageHero(state, e.isElite ? 18 : 14, events, rng);
+      if (d >= 1.5 && d <= 5.4) {
+        damageHero(state, scaledDmg(e.isElite ? 24 : 19), events, rng);
       }
       burstParticles(state, rng, e.x, 0.5, e.z, 16, 6.0, 0.2, [0.95, 0.32, 0.26], 2.6, 20);
       events.push({ type: 'nova', intensity: 0.65 });
     } else {
-      for (let i = 0; i < 4; i++) {
-        const a = e.telegraphAngle + (i * TAU) / 4;
+      const count = e.isElite ? 8 : 6;
+      const projSpd = 13.2 + state.biome * 1.0;
+      for (let i = 0; i < count; i++) {
+        const a = e.telegraphAngle + (i * TAU) / count;
         state.projectiles.push({
           fromHero: false,
           x: f32(e.x + Math.cos(a) * 0.8),
           z: f32(e.z + Math.sin(a) * 0.8),
-          vx: f32(Math.cos(a) * 10.5),
-          vz: f32(Math.sin(a) * 10.5),
-          radius: 0.36,
-          damage: 13,
-          lifeTicks: 110,
+          vx: f32(Math.cos(a) * projSpd),
+          vz: f32(Math.sin(a) * projSpd),
+          radius: 0.37,
+          damage: scaledDmg(e.isElite ? 20 : 16),
+          lifeTicks: 115,
           bouncesLeft: 0,
           colorKind: 2,
           lastHitEnemyId: -1,
@@ -1462,21 +1476,21 @@ function executeEnemyAttack(
       }
     }
     e.aiState = 'recover';
-    e.aiTimer = 46;
+    e.aiTimer = 30;
     return;
   }
 
   if (e.archetype === 'reaper') {
     const d = Math.hypot(h.x - e.x, h.z - e.z);
-    if (d <= 2.55) {
-      damageHero(state, e.isElite ? 20 : 16, events, rng);
+    if (d <= 2.65) {
+      damageHero(state, scaledDmg(e.isElite ? 27 : 21), events, rng);
     }
     state.slashes.push({
       x: e.x,
       z: e.z,
       angle: e.telegraphAngle,
-      radius: 2.5,
-      arcSpan: 2.4,
+      radius: 2.6,
+      arcSpan: 2.5,
       age: 0,
       maxAge: 10,
       color: [0.88, 0.22, 0.96],
@@ -1484,7 +1498,7 @@ function executeEnemyAttack(
     });
     events.push({ type: 'slash', intensity: 0.7, pitch: 0.7 });
     e.aiState = 'recover';
-    e.aiTimer = 34;
+    e.aiTimer = 22;
     return;
   }
 
@@ -1492,52 +1506,68 @@ function executeEnemyAttack(
   if (e.archetype === 'bossWarden') {
     if (e.attackKind === 0) {
       // Кольцевая волна + веер брызг
-      const outer = e.bossPhase >= 2 ? 7.8 : 6.2;
+      const outer = e.bossPhase >= 2 ? 8.0 : 6.4;
       const d = Math.hypot(h.x - e.x, h.z - e.z);
       if (d >= 1.5 && d <= outer) {
-        damageHero(state, 18, events, rng);
+        damageHero(state, 24, events, rng);
       }
-      const bolts = e.bossPhase >= 2 ? 10 : 6;
+      const bolts = e.bossPhase >= 2 ? 12 : 8;
       for (let i = 0; i < bolts; i++) {
         const a = e.telegraphAngle + (i * TAU) / bolts;
         state.projectiles.push({
           fromHero: false,
           x: f32(e.x + Math.cos(a) * 1.1),
           z: f32(e.z + Math.sin(a) * 1.1),
-          vx: f32(Math.cos(a) * 8.8),
-          vz: f32(Math.sin(a) * 8.8),
+          vx: f32(Math.cos(a) * 11.6),
+          vz: f32(Math.sin(a) * 11.6),
           radius: 0.4,
-          damage: 14,
+          damage: 17,
           lifeTicks: 120,
           bouncesLeft: 0,
           colorKind: 3,
           lastHitEnemyId: -1,
         });
       }
-      state.shakeMag = Math.max(state.shakeMag, 0.4);
+      state.shakeMag = Math.max(state.shakeMag, 0.42);
       events.push({ type: 'nova', intensity: 0.9 });
       burstParticles(state, rng, e.x, 0.7, e.z, 24, 7.2, 0.24, [0.18, 0.88, 1.0], 2.8, 24);
     } else if (e.attackKind === 1) {
       // Длинный рывок трезубцем
       const [nx, nz] = resolveArenaCollision(
-        e.x + dirX * 9.5,
-        e.z + dirZ * 9.5,
+        e.x + dirX * 10.2,
+        e.z + dirZ * 10.2,
         getEnemyRadius(e),
         layout,
       );
-      if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, nx, nz) < 1.5 * 1.5) {
-        damageHero(state, 22, events, rng);
+      if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, nx, nz) < 1.55 * 1.55) {
+        damageHero(state, 28, events, rng);
       }
       e.x = nx;
       e.z = nz;
-      state.shakeMag = Math.max(state.shakeMag, 0.36);
+      state.shakeMag = Math.max(state.shakeMag, 0.38);
       events.push({ type: 'slashHeavy', intensity: 0.85 });
     } else {
-      // Фаза 2: приливной удар + призыв 2 стражей (если на арене < 4 врагов)
-      if (Math.hypot(h.x - e.x, h.z - e.z) <= 4.3) {
-        damageHero(state, 20, events, rng);
+      // Фаза 2: приливной удар + призыв 2 стражей + радиальные брызги
+      if (Math.hypot(h.x - e.x, h.z - e.z) <= 4.5) {
+        damageHero(state, 25, events, rng);
       }
-      if (state.enemies.length < 4) {
+      for (let i = 0; i < 6; i++) {
+        const a = (i * TAU) / 6 + 0.25;
+        state.projectiles.push({
+          fromHero: false,
+          x: f32(e.x + Math.cos(a) * 1.1),
+          z: f32(e.z + Math.sin(a) * 1.1),
+          vx: f32(Math.cos(a) * 10.8),
+          vz: f32(Math.sin(a) * 10.8),
+          radius: 0.38,
+          damage: 16,
+          lifeTicks: 115,
+          bouncesLeft: 0,
+          colorKind: 3,
+          lastHitEnemyId: -1,
+        });
+      }
+      if (state.enemies.length < 5) {
         for (const sign of [-1, 1]) {
           const [sx, sz] = resolveArenaCollision(e.x + sign * 3.0, e.z + 1.5, 0.6, layout);
           state.enemies.push(createEnemy(state, 'skitter', false, sx, sz, rng));
@@ -1546,61 +1576,81 @@ function executeEnemyAttack(
       events.push({ type: 'bossRoar', intensity: 0.85 });
     }
     e.aiState = 'recover';
-    e.aiTimer = e.bossPhase >= 2 ? 32 : 42;
+    e.aiTimer = e.bossPhase >= 2 ? 18 : 26;
     return;
   }
 
   // Босс 2: Cinder Colossus
   if (e.archetype === 'bossColossus') {
     if (e.attackKind === 0) {
-      if (Math.hypot(h.x - e.x, h.z - e.z) <= 4.9) {
-        damageHero(state, 24, events, rng);
+      if (Math.hypot(h.x - e.x, h.z - e.z) <= 5.0) {
+        damageHero(state, 30, events, rng);
       }
-      const count = e.bossPhase >= 2 ? 8 : 6;
+      const count = e.bossPhase >= 2 ? 14 : 10;
       for (let i = 0; i < count; i++) {
-        const a = (i * TAU) / count + 0.3;
+        const a = (i * TAU) / count + 0.25;
         state.projectiles.push({
           fromHero: false,
           x: f32(e.x + Math.cos(a) * 1.3),
           z: f32(e.z + Math.sin(a) * 1.3),
-          vx: f32(Math.cos(a) * 9.5),
-          vz: f32(Math.sin(a) * 9.5),
+          vx: f32(Math.cos(a) * 12.6),
+          vz: f32(Math.sin(a) * 12.6),
           radius: 0.42,
-          damage: 16,
+          damage: 20,
           lifeTicks: 120,
           bouncesLeft: 0,
           colorKind: 3,
           lastHitEnemyId: -1,
         });
       }
-      state.shakeMag = Math.max(state.shakeMag, 0.52);
+      state.shakeMag = Math.max(state.shakeMag, 0.54);
       events.push({ type: 'nova', intensity: 1.0 });
       burstParticles(state, rng, e.x, 0.9, e.z, 28, 7.6, 0.28, [1.0, 0.45, 0.12], 3.2, 28);
     } else if (e.attackKind === 1) {
-      // Огненный луч
-      const bx1 = e.x + dirX * 12.5;
-      const bz1 = e.z + dirZ * 12.5;
-      state.lightning.push({
-        x0: e.x,
-        y0: 1.5,
-        z0: e.z,
-        x1: bx1,
-        y1: 0.9,
-        z1: bz1,
-        width: 0.42,
-        age: 0,
-        maxAge: 14,
-        color: [1.0, 0.48, 0.14],
-      });
-      if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, bx1, bz1) < 1.25 * 1.25) {
-        damageHero(state, 24, events, rng);
+      // Огненный луч (в Фазе 2 — веер из 3 лучей!)
+      const offsets = e.bossPhase >= 2 ? [-0.34, 0, 0.34] : [0];
+      for (const off of offsets) {
+        const ba = e.telegraphAngle + off;
+        const bx1 = e.x + Math.cos(ba) * 13.0;
+        const bz1 = e.z + Math.sin(ba) * 13.0;
+        state.lightning.push({
+          x0: e.x,
+          y0: 1.5,
+          z0: e.z,
+          x1: bx1,
+          y1: 0.9,
+          z1: bz1,
+          width: 0.44,
+          age: 0,
+          maxAge: 14,
+          color: [1.0, 0.48, 0.14],
+        });
+        if (pointToSegmentDistSq(h.x, h.z, e.x, e.z, bx1, bz1) < 1.28 * 1.28) {
+          damageHero(state, 32, events, rng);
+        }
       }
-      state.shakeMag = Math.max(state.shakeMag, 0.38);
-      events.push({ type: 'lightning', intensity: 0.9 });
+      state.shakeMag = Math.max(state.shakeMag, 0.42);
+      events.push({ type: 'lightning', intensity: 0.95 });
     } else {
-      // Падающие метеоры по области телеграфа
-      if (Math.hypot(h.x - e.telegraphX, h.z - e.telegraphZ) <= 3.1) {
-        damageHero(state, 22, events, rng);
+      // Падающие метеоры по области телеграфа + 6 огненных осколков во все стороны
+      if (Math.hypot(h.x - e.telegraphX, h.z - e.telegraphZ) <= 3.2) {
+        damageHero(state, 28, events, rng);
+      }
+      for (let i = 0; i < 6; i++) {
+        const a = (i * TAU) / 6;
+        state.projectiles.push({
+          fromHero: false,
+          x: f32(e.telegraphX + Math.cos(a) * 0.5),
+          z: f32(e.telegraphZ + Math.sin(a) * 0.5),
+          vx: f32(Math.cos(a) * 10.6),
+          vz: f32(Math.sin(a) * 10.6),
+          radius: 0.36,
+          damage: 18,
+          lifeTicks: 100,
+          bouncesLeft: 0,
+          colorKind: 3,
+          lastHitEnemyId: -1,
+        });
       }
       burstParticles(
         state,
@@ -1615,38 +1665,54 @@ function executeEnemyAttack(
         3.2,
         24,
       );
-      state.shakeMag = Math.max(state.shakeMag, 0.42);
+      state.shakeMag = Math.max(state.shakeMag, 0.44);
       events.push({ type: 'nova', intensity: 0.85 });
     }
     e.aiState = 'recover';
-    e.aiTimer = e.bossPhase >= 2 ? 32 : 44;
+    e.aiTimer = e.bossPhase >= 2 ? 19 : 28;
     return;
   }
 
   // Босс 3: Archon of the Spire (3 фазы)
   if (e.archetype === 'bossArchon') {
     if (e.attackKind === 0) {
-      const bolts = e.bossPhase >= 3 ? 12 : 8;
+      const bolts = e.bossPhase >= 3 ? 16 : e.bossPhase === 2 ? 12 : 10;
       for (let i = 0; i < bolts; i++) {
         const a = e.telegraphAngle + (i * TAU) / bolts;
         state.projectiles.push({
           fromHero: false,
           x: f32(e.x + Math.cos(a) * 1.1),
           z: f32(e.z + Math.sin(a) * 1.1),
-          vx: f32(Math.cos(a) * 10.2),
-          vz: f32(Math.sin(a) * 10.2),
+          vx: f32(Math.cos(a) * 13.6),
+          vz: f32(Math.sin(a) * 13.6),
           radius: 0.4,
-          damage: 16,
+          damage: 21,
           lifeTicks: 130,
           bouncesLeft: 0,
           colorKind: 3,
           lastHitEnemyId: -1,
         });
       }
-      events.push({ type: 'cast', intensity: 0.9 });
+      events.push({ type: 'cast', intensity: 0.95 });
     } else if (e.attackKind === 2) {
-      if (Math.hypot(h.x - e.telegraphX, h.z - e.telegraphZ) <= 3.1) {
-        damageHero(state, 22, events, rng);
+      if (Math.hypot(h.x - e.telegraphX, h.z - e.telegraphZ) <= 3.2) {
+        damageHero(state, 28, events, rng);
+      }
+      for (let i = 0; i < 8; i++) {
+        const a = (i * TAU) / 8 + 0.2;
+        state.projectiles.push({
+          fromHero: false,
+          x: f32(e.telegraphX + Math.cos(a) * 0.5),
+          z: f32(e.telegraphZ + Math.sin(a) * 0.5),
+          vx: f32(Math.cos(a) * 11.4),
+          vz: f32(Math.sin(a) * 11.4),
+          radius: 0.36,
+          damage: 19,
+          lifeTicks: 110,
+          bouncesLeft: 0,
+          colorKind: 3,
+          lastHitEnemyId: -1,
+        });
       }
       burstParticles(
         state,
@@ -1661,11 +1727,11 @@ function executeEnemyAttack(
         3.2,
         24,
       );
-      state.shakeMag = Math.max(state.shakeMag, 0.4);
-      events.push({ type: 'nova', intensity: 0.9 });
+      state.shakeMag = Math.max(state.shakeMag, 0.42);
+      events.push({ type: 'nova', intensity: 0.95 });
     }
     e.aiState = 'recover';
-    e.aiTimer = e.bossPhase >= 3 ? 24 : 34;
+    e.aiTimer = e.bossPhase >= 3 ? 14 : e.bossPhase === 2 ? 19 : 24;
   }
 }
 
@@ -1884,10 +1950,10 @@ function applyPortalTransition(
   state.transitionFlash = 1.0;
 
   if (reward === 'forge') {
-    h.damageBonusPct += 25;
+    h.damageBonusPct += 18;
     h.aether = h.maxAether;
   } else if (reward === 'sanctuary') {
-    h.hp = Math.min(h.maxHp, h.hp + Math.round(h.maxHp * 0.45));
+    h.hp = Math.min(h.maxHp, h.hp + Math.round(h.maxHp * 0.3));
     h.aegisCd = 0;
     h.healFlash = 22;
   }
@@ -2020,7 +2086,7 @@ export function stepAether(
   // Пассивная регенерация 1 заряда Эфира, если пусто
   if (h.aether === 0) {
     const surgeLv = relicLevel(state.relicLevels, RELIC_AETHER_SURGE);
-    const needed = Math.max(120, 210 - surgeLv * 35);
+    const needed = Math.max(145, 240 - surgeLv * 35);
     h.aetherRegenTicks++;
     if (h.aetherRegenTicks >= needed) {
       h.aetherRegenTicks = 0;
@@ -2073,8 +2139,8 @@ export function stepAether(
     h.dashDirZ = f32(dDirZ);
     h.facing = f32(Math.atan2(dDirZ, dDirX));
     h.dashTicks = 11;
-    h.invulnTicks = Math.max(h.invulnTicks, 14 + phantomLv * 5);
-    h.dashCd = Math.max(14, Math.round(28 * (1 - 0.3 * phantomLv)));
+    h.invulnTicks = Math.max(h.invulnTicks, 13 + phantomLv * 4);
+    h.dashCd = Math.max(16, Math.round(32 * (1 - 0.28 * phantomLv)));
     events.push({ type: 'dash', intensity: 0.85 });
     burstParticles(state, rng, h.x, 0.8, h.z, 10, 4.0, 0.18, [0.35, 0.94, 1.0], 2.8, 16);
 
@@ -2148,7 +2214,7 @@ export function stepAether(
             damageEnemy(
               state,
               e,
-              24 + (novaLv - 1) * 9,
+              20 + (novaLv - 1) * 7,
               d > 0.01 ? dx / d : 0,
               d > 0.01 ? dz / d : 0,
               'relic',
@@ -2191,7 +2257,7 @@ export function stepAether(
       h.comboWindowTicks = 36;
       const heavy = nextStep === 3;
       h.attackCd = heavy ? 22 : nextStep === 2 ? 16 : 15;
-      const baseDmg = heavy ? 38 : nextStep === 2 ? 24 : 20;
+      const baseDmg = heavy ? 34 : nextStep === 2 ? 22 : 18;
       const baseRange = heavy ? 3.55 : nextStep === 2 ? 3.0 : 2.8;
       const baseArc = heavy ? 2.85 : nextStep === 2 ? 2.15 : 1.9;
       // Короткий выпад вперёд при ударе
@@ -2277,12 +2343,12 @@ export function stepAether(
     }
   }
 
-  // Каналы лавы в Obsidian Forge (наносят урон, если герой не в i-frames рывка!)
-  if (state.tick % 30 === 0 && h.invulnTicks === 0 && state.safeTicks === 0) {
+  // Каналы лавы в Obsidian Forge (наносят ощутимый урон, если герой не в i-frames рывка!)
+  if (state.tick % 22 === 0 && h.invulnTicks === 0 && state.safeTicks === 0) {
     for (const hz of layout.hazards) {
       if (hz.kind !== 'lava') continue;
       if (Math.abs(h.x - hz.x) <= hz.hw && Math.abs(h.z - hz.z) <= hz.hd) {
-        damageHero(state, 8, events, rng);
+        damageHero(state, 12, events, rng);
         break;
       }
     }

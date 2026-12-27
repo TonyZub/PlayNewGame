@@ -299,9 +299,11 @@ export function getWaveSpawns(
             { archetype: 'skitter', isElite: false, x: pickPt(1)[0], z: pickPt(1)[1] },
             { archetype: 'arcanist', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
             { archetype: 'obelisk', isElite: false, x: pickPt(4)[0], z: pickPt(4)[1] },
+            { archetype: 'skitter', isElite: false, x: pickPt(3)[0], z: pickPt(3)[1] },
           ]
         : [
             { archetype: 'reaper', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
+            { archetype: 'arcanist', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
             { archetype: 'skitter', isElite: false, x: pickPt(1)[0], z: pickPt(1)[1] },
           ];
     }
@@ -311,11 +313,12 @@ export function getWaveSpawns(
             { archetype: 'sentinel', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
             { archetype: 'reaper', isElite: false, x: pickPt(1)[0], z: pickPt(1)[1] },
             { archetype: 'obelisk', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
+            { archetype: 'skitter', isElite: false, x: pickPt(5)[0], z: pickPt(5)[1] },
           ]
         : [
-            { archetype: 'arcanist', isElite: false, x: pickPt(3)[0], z: pickPt(3)[1] },
+            { archetype: 'arcanist', isElite: true, x: pickPt(3)[0], z: pickPt(3)[1] },
             { archetype: 'arcanist', isElite: false, x: pickPt(4)[0], z: pickPt(4)[1] },
-            { archetype: 'skitter', isElite: false, x: pickPt(5)[0], z: pickPt(5)[1] },
+            { archetype: 'reaper', isElite: false, x: pickPt(5)[0], z: pickPt(5)[1] },
           ];
     }
     return waveIndex === 0
@@ -327,7 +330,8 @@ export function getWaveSpawns(
         ]
       : [
           { archetype: 'sentinel', isElite: true, x: pickPt(1)[0], z: pickPt(1)[1] },
-          { archetype: 'reaper', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
+          { archetype: 'reaper', isElite: true, x: pickPt(2)[0], z: pickPt(2)[1] },
+          { archetype: 'obelisk', isElite: false, x: pickPt(0)[0], z: pickPt(0)[1] },
         ];
   }
 
@@ -339,10 +343,12 @@ export function getWaveSpawns(
           { archetype: 'reaper', isElite: false, x: pickPt(1)[0], z: pickPt(1)[1] },
           { archetype: 'obelisk', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
           { archetype: 'skitter', isElite: false, x: pickPt(3)[0], z: pickPt(3)[1] },
+          { archetype: 'skitter', isElite: false, x: pickPt(4)[0], z: pickPt(4)[1] },
         ]
       : [
           { archetype: 'sentinel', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
-          { archetype: 'reaper', isElite: false, x: pickPt(4)[0], z: pickPt(4)[1] },
+          { archetype: 'reaper', isElite: true, x: pickPt(4)[0], z: pickPt(4)[1] },
+          { archetype: 'arcanist', isElite: false, x: pickPt(3)[0], z: pickPt(3)[1] },
         ];
   }
   if (room === 1) {
@@ -356,6 +362,7 @@ export function getWaveSpawns(
       : [
           { archetype: 'arcanist', isElite: true, x: pickPt(1)[0], z: pickPt(1)[1] },
           { archetype: 'sentinel', isElite: true, x: pickPt(2)[0], z: pickPt(2)[1] },
+          { archetype: 'reaper', isElite: false, x: pickPt(0)[0], z: pickPt(0)[1] },
         ];
   }
   return waveIndex === 0
@@ -363,12 +370,13 @@ export function getWaveSpawns(
         { archetype: 'reaper', isElite: true, x: pickPt(0)[0], z: pickPt(0)[1] },
         { archetype: 'obelisk', isElite: true, x: pickPt(1)[0], z: pickPt(1)[1] },
         { archetype: 'arcanist', isElite: false, x: pickPt(2)[0], z: pickPt(2)[1] },
-        { archetype: 'sentinel', isElite: false, x: pickPt(3)[0], z: pickPt(3)[1] },
+        { archetype: 'sentinel', isElite: true, x: pickPt(3)[0], z: pickPt(3)[1] },
       ]
     : [
         { archetype: 'reaper', isElite: true, x: pickPt(1)[0], z: pickPt(1)[1] },
         { archetype: 'arcanist', isElite: true, x: pickPt(2)[0], z: pickPt(2)[1] },
-        { archetype: 'skitter', isElite: false, x: pickPt(0)[0], z: pickPt(0)[1] },
+        { archetype: 'obelisk', isElite: false, x: pickPt(0)[0], z: pickPt(0)[1] },
+        { archetype: 'skitter', isElite: false, x: pickPt(4)[0], z: pickPt(4)[1] },
       ];
 }
 

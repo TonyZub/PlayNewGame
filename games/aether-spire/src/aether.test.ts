@@ -145,7 +145,7 @@ describe('Aether Spire — 3 biomes, 12 arenas, and 19 procedural 3D meshes', ()
 });
 
 describe('Aether Spire — tactile combat, 3-hit combo, Aether Cast, and Dash i-frames', () => {
-  it('starts safely in Room 1-1 for 300 idle ticks without losing HP', () => {
+  it('starts safely in Room 1-1 for 3s opening grace (180 ticks unhurt) and survives 300 idle ticks', () => {
     const state = createInitialAetherState();
     expect(state.status).toBe('playing');
     expect(state.biome).toBe(0);
@@ -153,11 +153,17 @@ describe('Aether Spire — tactile combat, 3-hit combo, Aether Cast, and Dash i-
     expect(state.enemies.length).toBe(3);
 
     const idle = makeInput();
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 180; i++) {
       stepAether(state, FIXED_DT, idle);
     }
     expect(state.status).toBe('playing');
     expect(state.hero.hp).toBe(state.hero.maxHp);
+
+    for (let i = 0; i < 120; i++) {
+      stepAether(state, FIXED_DT, idle);
+    }
+    expect(state.status).toBe('playing');
+    expect(state.hero.hp).toBeGreaterThan(0);
   });
 
   it('executes 3-hit melee combo with hit-stop/screen-shake, Aether Cast, and Dash i-frames through projectiles & lava', () => {
@@ -192,12 +198,13 @@ describe('Aether Spire — tactile combat, 3-hit combo, Aether Cast, and Dash i-
     // Ближний бой восстановил Эфир!
     expect(state.hero.aether).toBeGreaterThanOrEqual(2);
 
-    // Эфирный залп (KeyK)
+    // Эфирный залп (KeyK) — летит или мгновенно поражает выжившего вплотную врага
     const aetherBeforeCast = state.hero.aether;
+    const targetHpBeforeCast = target.hp;
     const castEv = stepAether(state, FIXED_DT, makeInput(['KeyK']));
     expect(castEv.some((e) => e.type === 'cast')).toBe(true);
     expect(state.hero.aether).toBe(aetherBeforeCast - 1);
-    expect(state.projectiles.some((p) => p.fromHero)).toBe(true);
+    expect(state.projectiles.some((p) => p.fromHero) || target.hp < targetHpBeforeCast).toBe(true);
 
     // Рывок с i-frames (Space) проходит сквозь вражеский снаряд без урона
     const hpBeforeDash = state.hero.hp;
@@ -235,11 +242,11 @@ describe('Aether Spire — all 16 relics & synergies, 3 multi-phase bosses, alta
     const rng = mulberry32(state.rngState);
     const events: AetherSoundEvent[] = [];
 
-    // 1. Iron Will (+35 maxHP) + Aether Surge (+2 maxAether) + Aegis Shield
+    // 1. Iron Will (+25 maxHP) + Aether Surge (+2 maxAether) + Aegis Shield
     grantRelic(state, RELIC_IRON_WILL, events, rng);
     grantRelic(state, RELIC_AETHER_SURGE, events, rng);
     grantRelic(state, RELIC_AEGIS_SHIELD, events, rng);
-    expect(state.hero.maxHp).toBe(135);
+    expect(state.hero.maxHp).toBe(125);
     expect(state.hero.maxAether).toBe(5);
     expect(state.hero.aegisCd).toBe(0);
 
@@ -357,17 +364,21 @@ describe('Aether Spire — all 16 relics & synergies, 3 multi-phase bosses, alta
     expect(state.portals[0].active).toBe(true);
     expect(state.portals[1].active).toBe(true);
 
-    // Входим в портал 1 ('forge') -> переход в комнату 1-2 + бонус урона
+    // Входим в портал 1 ('forge') -> переход в комнату 1-2 + бонус урона (+18%)
     state.hero.x = state.portals[1].x;
     state.hero.z = state.portals[1].z;
     stepAether(state, FIXED_DT, makeInput());
     expect(state.biome).toBe(0);
     expect(state.room).toBe(1);
-    expect(state.hero.damageBonusPct).toBe(25);
+    expect(state.hero.damageBonusPct).toBe(18);
 
-    // Проверяем фазы всех 3 боссов (Warden 1-4 -> Colossus 2-4 -> Archon 3-4 -> Victory!)
-    // Быстро прогоняем босса 3-4 (Archon of the Spire — 3 фазы) через порталы
-    for (let stepIdx = 0; stepIdx < 10; stepIdx++) {
+    // Проверяем фазы и усиленные HP всех 3 боссов (Warden 620 -> Colossus 980 -> Archon 1420 -> Victory!)
+    const seenBossHp: number[] = [];
+    for (let stepIdx = 0; stepIdx < 12; stepIdx++) {
+      if (state.room === 3 && state.enemies[0]?.isBoss) {
+        seenBossHp.push(state.enemies[0].maxHp);
+      }
+      if (state.biome === 2 && state.room === 3) break;
       // Убиваем все волны текущей комнаты и идём в портал
       for (let w = 0; w < 3; w++) {
         for (const e of state.enemies) e.hp = 0;
@@ -383,14 +394,15 @@ describe('Aether Spire — all 16 relics & synergies, 3 multi-phase bosses, alta
       state.hero.x = state.portals[0].x;
       state.hero.z = state.portals[0].z;
       stepAether(state, FIXED_DT, makeInput());
-      if (state.biome === 2 && state.room === 3) break;
     }
 
+    expect(seenBossHp).toEqual([620, 980, 1420]);
     expect(state.biome).toBe(2);
     expect(state.room).toBe(3);
     const archon = state.enemies[0];
     expect(archon.archetype).toBe('bossArchon');
     expect(archon.bossPhase).toBe(1);
+    expect(archon.maxHp).toBeLessThanOrEqual(2047); // безопасно в 11 битах сериализации
 
     // Пробиваем до Фазы 2 и Фазы 3 ударами в ближнем бою
     state.safeTicks = 0;

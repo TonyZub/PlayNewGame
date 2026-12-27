@@ -91,14 +91,14 @@ export const RELIC_CATALOG: readonly RelicDefinition[] = [
     id: 7,
     name: 'Executioner',
     tag: 'CRIT',
-    desc: '+60% crit vs low-HP or afflicted foes',
+    desc: '+42% crit vs low-HP or afflicted foes',
     color: [1.0, 0.38, 0.22],
   },
   {
     id: 8,
     name: 'Aegis Shield',
     tag: 'WARD',
-    desc: 'Arcane barrier absorbs 1 hit / 12s',
+    desc: 'Arcane barrier absorbs 1 hit / 18s',
     color: [0.95, 0.86, 0.45],
   },
   {
@@ -112,7 +112,7 @@ export const RELIC_CATALOG: readonly RelicDefinition[] = [
     id: 10,
     name: 'Aether Surge',
     tag: 'CAST',
-    desc: '+2 Max Aether and +35% Cast damage',
+    desc: '+2 Max Aether and +25% Cast damage',
     color: [0.68, 0.42, 1.0],
   },
   {
@@ -140,7 +140,7 @@ export const RELIC_CATALOG: readonly RelicDefinition[] = [
     id: 14,
     name: 'Iron Will',
     tag: 'WARD',
-    desc: '+35 Max HP and -20% damage taken',
+    desc: '+25 Max HP and -14% damage taken',
     color: [0.65, 0.85, 0.62],
   },
   {

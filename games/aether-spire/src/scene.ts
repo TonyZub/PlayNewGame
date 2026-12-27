@@ -155,19 +155,20 @@ function pushEnemyTelegraphs(
         x: ex,
         z: ez,
         angle: 0,
-        radius: 5.2,
-        width: 1.6,
+        radius: 5.4,
+        width: 1.5,
         progress,
         color: dangerRed,
       });
     } else {
-      for (let i = 0; i < 4; i++) {
+      const rays = e.isElite ? 8 : 6;
+      for (let i = 0; i < rays; i++) {
         telegraphs.push({
           kind: 'line',
           x: ex,
           z: ez,
-          angle: e.telegraphAngle + (i * TAU) / 4,
-          radius: 7.5,
+          angle: e.telegraphAngle + (i * TAU) / rays,
+          radius: 7.8,
           width: 0.7,
           progress,
           color: magmaOrange,
@@ -233,16 +234,19 @@ function pushEnemyTelegraphs(
         color: magmaOrange,
       });
     } else if (e.attackKind === 1) {
-      telegraphs.push({
-        kind: 'line',
-        x: ex,
-        z: ez,
-        angle: e.telegraphAngle,
-        radius: 12.5,
-        width: 1.7,
-        progress,
-        color: magmaOrange,
-      });
+      const offsets = e.bossPhase >= 2 ? [-0.34, 0, 0.34] : [0];
+      for (const off of offsets) {
+        telegraphs.push({
+          kind: 'line',
+          x: ex,
+          z: ez,
+          angle: e.telegraphAngle + off,
+          radius: 13.0,
+          width: 1.7,
+          progress,
+          color: magmaOrange,
+        });
+      }
     } else {
       telegraphs.push({
         kind: 'circle',
@@ -269,7 +273,7 @@ function pushEnemyTelegraphs(
       });
     } else if (e.attackKind === 1) {
       const beams = e.bossPhase >= 3 ? 3 : 2;
-      const beamProg = Math.min(1, (e.telegraphDuration - e.aiTimer) / 24);
+      const beamProg = Math.min(1, (e.telegraphDuration - e.aiTimer) / 18);
       for (let b = 0; b < beams; b++) {
         telegraphs.push({
           kind: 'line',
@@ -723,7 +727,7 @@ export function buildAetherRenderFrame(state: AetherState, alpha: number): Aethe
     emissive: p.emissive,
   }));
 
-  const dashReady = h.dashCd === 0 ? 1 : Math.max(0, 1 - h.dashCd / 28);
+  const dashReady = h.dashCd === 0 ? 1 : Math.max(0, 1 - h.dashCd / 32);
   const relicChoice =
     state.phase === 'relic' && state.relicChoices
       ? buildRelicChoiceViews(state.relicChoices, state.relicLevels, state.hoveredRelicIndex)

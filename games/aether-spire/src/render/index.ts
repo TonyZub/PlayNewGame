@@ -245,9 +245,12 @@ interface GlState {
   stoneTex: WebGLTexture;
   stoneNormTex: WebGLTexture;
   concreteTex: WebGLTexture;
-  // FBOs: Shadow, MRT Scene+Bloom, Ping-Pong Bloom A/B
+  // FBOs: Shadow, Planar Reflection (480×270), MRT Scene+Bloom, Ping-Pong Bloom A/B
   shadowFbo: WebGLFramebuffer;
   shadowDepthTex: WebGLTexture;
+  reflFbo: WebGLFramebuffer;
+  reflColorTex: WebGLTexture;
+  reflDepthTex: WebGLTexture;
   sceneFbo: WebGLFramebuffer;
   sceneColorTex: WebGLTexture;
   sceneBloomTex: WebGLTexture;
@@ -262,6 +265,7 @@ interface GlState {
   flLightVP: WebGLUniformLocation | null;
   flCamEye: WebGLUniformLocation | null;
   flSunDir: WebGLUniformLocation | null;
+  flRes: WebGLUniformLocation | null;
   flTime: WebGLUniformLocation | null;
   flBiome: WebGLUniformLocation | null;
   flArenaHalf: WebGLUniformLocation | null;
@@ -311,6 +315,7 @@ export function createAetherRenderer(): AetherRenderer {
   const viewMat = mat4();
   const projMat = mat4();
   const viewProjMat = mat4();
+  const reflViewProjMat = mat4();
   const lightViewMat = mat4();
   const lightProjMat = mat4();
   const lightVPMat = mat4();
@@ -338,12 +343,15 @@ export function createAetherRenderer(): AetherRenderer {
     gl.deleteTexture(state.stoneNormTex);
     gl.deleteTexture(state.concreteTex);
     gl.deleteTexture(state.shadowDepthTex);
+    gl.deleteTexture(state.reflColorTex);
+    gl.deleteTexture(state.reflDepthTex);
     gl.deleteTexture(state.sceneColorTex);
     gl.deleteTexture(state.sceneBloomTex);
     gl.deleteTexture(state.sceneDepthTex);
     gl.deleteTexture(state.bloomTexA);
     gl.deleteTexture(state.bloomTexB);
     gl.deleteFramebuffer(state.shadowFbo);
+    gl.deleteFramebuffer(state.reflFbo);
     gl.deleteFramebuffer(state.sceneFbo);
     gl.deleteFramebuffer(state.bloomFboA);
     gl.deleteFramebuffer(state.bloomFboB);
@@ -556,6 +564,16 @@ export function createAetherRenderer(): AetherRenderer {
       gl.drawBuffers([gl.NONE]);
       gl.readBuffer(gl.NONE);
 
+      // FBO 1b: Half-Res Planar Floor Reflection (480×270, отражение 3D-сцены относительно y = 0)
+      const reflFbo = gl.createFramebuffer();
+      const reflColorTex = createColorTex(gl, bloomW, bloomH);
+      const reflDepthTex = createDepthTex(gl, bloomW, bloomH);
+      if (!reflFbo) throw new Error('Failed to create reflection FBO');
+      gl.bindFramebuffer(gl.FRAMEBUFFER, reflFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, reflColorTex, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, reflDepthTex, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+
       // FBO 2: MRT Scene Color + Bloom Mask + Depth24 (960×540)
       const sceneFbo = gl.createFramebuffer();
       const sceneColorTex = createColorTex(gl, width, height);
@@ -600,6 +618,7 @@ export function createAetherRenderer(): AetherRenderer {
       gl.uniform1i(gl.getUniformLocation(floorProg, 'uStoneTex'), 1);
       gl.uniform1i(gl.getUniformLocation(floorProg, 'uStoneNorm'), 2);
       gl.uniform1i(gl.getUniformLocation(floorProg, 'uConcreteTex'), 3);
+      gl.uniform1i(gl.getUniformLocation(floorProg, 'uReflTex'), 4);
 
       gl.useProgram(meshProg);
       gl.uniform1i(gl.getUniformLocation(meshProg, 'uShadowMap'), 0);
@@ -648,6 +667,9 @@ export function createAetherRenderer(): AetherRenderer {
         concreteTex,
         shadowFbo,
         shadowDepthTex,
+        reflFbo,
+        reflColorTex,
+        reflDepthTex,
         sceneFbo,
         sceneColorTex,
         sceneBloomTex,
@@ -661,6 +683,7 @@ export function createAetherRenderer(): AetherRenderer {
         flLightVP: gl.getUniformLocation(floorProg, 'uLightVP'),
         flCamEye: gl.getUniformLocation(floorProg, 'uCamEye'),
         flSunDir: gl.getUniformLocation(floorProg, 'uSunDir'),
+        flRes: gl.getUniformLocation(floorProg, 'uRes'),
         flTime: gl.getUniformLocation(floorProg, 'uTime'),
         flBiome: gl.getUniformLocation(floorProg, 'uBiome'),
         flArenaHalf: gl.getUniformLocation(floorProg, 'uArenaHalf'),
@@ -709,10 +732,16 @@ export function createAetherRenderer(): AetherRenderer {
       const { gl, width, height, bloomW, bloomH } = s;
       const { camera, arena, instances, lights } = frame;
 
-      // 1. Матрицы изометрической камеры и направленного света
+      // 1. Матрицы изометрической камеры, зеркального отражения y = 0 и направленного света
       mat4LookAt(viewMat, camera.eye, camera.target, camera.up);
       mat4Perspective(projMat, camera.fovY, width / height, camera.near, camera.far);
       mat4Multiply(viewProjMat, projMat, viewMat);
+      // Отражение мира относительно плоскости пола y = 0: viewProj * diag(1, -1, 1, 1)
+      reflViewProjMat.set(viewProjMat);
+      reflViewProjMat[4] = -viewProjMat[4];
+      reflViewProjMat[5] = -viewProjMat[5];
+      reflViewProjMat[6] = -viewProjMat[6];
+      reflViewProjMat[7] = -viewProjMat[7];
 
       vec3Normalize(sunVec, frame.sunDir);
       lightEyeVec[0] = camera.target[0] + sunVec[0] * 26;
@@ -776,6 +805,82 @@ export function createAetherRenderer(): AetherRenderer {
       }
       gl.disable(gl.POLYGON_OFFSET_FILL);
 
+      // Заранее собираем боевые 3D-дуги и молнии (рисуем их и в отражении пола, и в основном кадре!)
+      buildCombatFx3D(fxBatch, frame);
+      const drawMeshesPass = (vp: Float32Array): void => {
+        gl.useProgram(s.meshProg);
+        gl.uniformMatrix4fv(s.mViewProj, false, vp);
+        gl.uniformMatrix4fv(s.mLightVP, false, lightVPMat);
+        gl.uniform3f(s.mCamEye, camera.eye[0], camera.eye[1], camera.eye[2]);
+        gl.uniform3f(s.mSunDir, sunVec[0], sunVec[1], sunVec[2]);
+        gl.uniform1i(s.mBiome, arena.biome);
+        gl.uniform1f(s.mTime, frame.elapsedTime);
+        gl.uniform1i(s.mLightCount, lightCount);
+        if (lightCount > 0) {
+          gl.uniform4fv(s.mLightPosRad, lightPosRadBuf);
+          gl.uniform4fv(s.mLightColInt, lightColIntBuf);
+        }
+        for (let i = 0; i < instances.length; i++) {
+          const inst = instances[i];
+          const gm = s.meshes[inst.mesh];
+          if (!gm) continue;
+          if (!mat4NormalMatrix(normalMat3, inst.model)) continue;
+          gl.uniformMatrix4fv(s.mModel, false, inst.model);
+          gl.uniformMatrix3fv(s.mNormalMat, false, normalMat3);
+          gl.uniform1i(s.mMaterial, inst.material);
+          gl.uniform3f(s.mColor, inst.color[0], inst.color[1], inst.color[2]);
+          gl.uniform1f(s.mEmissive, inst.emissive);
+          gl.uniform1f(s.mHitFlash, inst.hitFlash);
+          gl.uniform1f(s.mChill, inst.chill);
+          gl.bindVertexArray(gm.vao);
+          gl.drawElements(gl.TRIANGLES, gm.indexCount, gl.UNSIGNED_SHORT, 0);
+        }
+      };
+
+      const drawFx3DPass = (vp: Float32Array, upload: boolean): void => {
+        if (fxBatch.vertexCount === 0) return;
+        gl.useProgram(s.fxProg);
+        gl.uniformMatrix4fv(s.fxViewProj, false, vp);
+        gl.bindVertexArray(s.fxVao);
+        if (upload) {
+          const byteLen = fxBatch.vertexCount * FX3D_STRIDE_FLOATS * 4;
+          const view = fxBatch.data.subarray(0, fxBatch.vertexCount * FX3D_STRIDE_FLOATS);
+          gl.bindBuffer(gl.ARRAY_BUFFER, s.fxVbo);
+          if (byteLen > s.fxCapBytes) {
+            s.fxCapBytes = Math.max(byteLen, s.fxCapBytes * 2);
+            gl.bufferData(gl.ARRAY_BUFFER, s.fxCapBytes, gl.DYNAMIC_DRAW);
+          }
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, view);
+        }
+        gl.drawArrays(gl.TRIANGLES, 0, fxBatch.vertexCount);
+      };
+
+      // ---------------------------------------------------------------
+      // ПРОХОД 1b: Планарное отражение 3D-сцены в полуразрешении (480×270)
+      // ---------------------------------------------------------------
+      gl.bindFramebuffer(gl.FRAMEBUFFER, s.reflFbo);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+      gl.viewport(0, 0, bloomW, bloomH);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, s.shadowDepthTex);
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, s.concreteTex);
+      gl.frontFace(gl.CW);
+      drawMeshesPass(reflViewProjMat);
+      gl.frontFace(gl.CCW);
+
+      if (fxBatch.vertexCount > 0) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        drawFx3DPass(reflViewProjMat, true);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      }
+
       // ---------------------------------------------------------------
       // ПРОХОД 2: MRT-сцена (960×540 — цвет + HDR Bloom-маска + Depth24)
       // ---------------------------------------------------------------
@@ -785,7 +890,7 @@ export function createAetherRenderer(): AetherRenderer {
       gl.clearColor(0, 0, 0, 1);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-      // 2а. Пол биома + отражения/блики + hazards + 12 точечных светов
+      // 2а. Пол биома + реальные планарные отражения + hazards + 12 точечных светов
       gl.disable(gl.CULL_FACE);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, s.shadowDepthTex);
@@ -795,12 +900,15 @@ export function createAetherRenderer(): AetherRenderer {
       gl.bindTexture(gl.TEXTURE_2D, s.stoneNormTex);
       gl.activeTexture(gl.TEXTURE3);
       gl.bindTexture(gl.TEXTURE_2D, s.concreteTex);
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, s.reflColorTex);
 
       gl.useProgram(s.floorProg);
       gl.uniformMatrix4fv(s.flViewProj, false, viewProjMat);
       gl.uniformMatrix4fv(s.flLightVP, false, lightVPMat);
       gl.uniform3f(s.flCamEye, camera.eye[0], camera.eye[1], camera.eye[2]);
       gl.uniform3f(s.flSunDir, sunVec[0], sunVec[1], sunVec[2]);
+      gl.uniform2f(s.flRes, width, height);
       gl.uniform1f(s.flTime, frame.elapsedTime);
       gl.uniform1i(s.flBiome, arena.biome);
       gl.uniform2f(s.flArenaHalf, arena.halfW, arena.halfD);
@@ -847,56 +955,14 @@ export function createAetherRenderer(): AetherRenderer {
       // 2в. 3D-меши героя, врагов, боссов, колонн, жаровен, алтаря и порталов
       gl.enable(gl.CULL_FACE);
       gl.cullFace(gl.BACK);
-      gl.useProgram(s.meshProg);
-      gl.uniformMatrix4fv(s.mViewProj, false, viewProjMat);
-      gl.uniformMatrix4fv(s.mLightVP, false, lightVPMat);
-      gl.uniform3f(s.mCamEye, camera.eye[0], camera.eye[1], camera.eye[2]);
-      gl.uniform3f(s.mSunDir, sunVec[0], sunVec[1], sunVec[2]);
-      gl.uniform1i(s.mBiome, arena.biome);
-      gl.uniform1f(s.mTime, frame.elapsedTime);
-      gl.uniform1i(s.mLightCount, lightCount);
-      if (lightCount > 0) {
-        gl.uniform4fv(s.mLightPosRad, lightPosRadBuf);
-        gl.uniform4fv(s.mLightColInt, lightColIntBuf);
-      }
+      drawMeshesPass(viewProjMat);
 
-      for (let i = 0; i < instances.length; i++) {
-        const inst = instances[i];
-        const gm = s.meshes[inst.mesh];
-        if (!gm) continue;
-        if (!mat4NormalMatrix(normalMat3, inst.model)) continue;
-        gl.uniformMatrix4fv(s.mModel, false, inst.model);
-        gl.uniformMatrix3fv(s.mNormalMat, false, normalMat3);
-        gl.uniform1i(s.mMaterial, inst.material);
-        gl.uniform3f(s.mColor, inst.color[0], inst.color[1], inst.color[2]);
-        gl.uniform1f(s.mEmissive, inst.emissive);
-        gl.uniform1f(s.mHitFlash, inst.hitFlash);
-        gl.uniform1f(s.mChill, inst.chill);
-        gl.bindVertexArray(gm.vao);
-        gl.drawElements(gl.TRIANGLES, gm.indexCount, gl.UNSIGNED_SHORT, 0);
-      }
-
-      // 2г. 3D-дуги 3-ударного комбо и цепные молнии / лучи боссов
-      buildCombatFx3D(fxBatch, frame);
+      // 2г. 3D-дуги 3-ударного комбо и цепные молнии / лучи боссов (VBO уже загружен!)
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.CULL_FACE);
       gl.depthMask(false);
-
-      if (fxBatch.vertexCount > 0) {
-        const byteLen = fxBatch.vertexCount * FX3D_STRIDE_FLOATS * 4;
-        const view = fxBatch.data.subarray(0, fxBatch.vertexCount * FX3D_STRIDE_FLOATS);
-        gl.useProgram(s.fxProg);
-        gl.uniformMatrix4fv(s.fxViewProj, false, viewProjMat);
-        gl.bindVertexArray(s.fxVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, s.fxVbo);
-        if (byteLen > s.fxCapBytes) {
-          s.fxCapBytes = Math.max(byteLen, s.fxCapBytes * 2);
-          gl.bufferData(gl.ARRAY_BUFFER, s.fxCapBytes, gl.DYNAMIC_DRAW);
-        }
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, view);
-        gl.drawArrays(gl.TRIANGLES, 0, fxBatch.vertexCount);
-      }
+      drawFx3DPass(viewProjMat, false);
 
       // 2д. GPU-инстансинг частиц (1 вызов drawArraysInstanced на сотни искр и осколков!)
       const pCount = packParticleInstances(particleInstBuf, frame, MAX_PARTICLES);

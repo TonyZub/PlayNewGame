@@ -350,6 +350,8 @@ describe('aether-spire flagship WebGL2 3D renderer', () => {
       DEPTH_TEST: 0x0b71,
       CULL_FACE: 0x0b44,
       BACK: 0x0405,
+      CW: 0x0900,
+      CCW: 0x0901,
       BLEND: 0x0be2,
       SRC_ALPHA: 0x0302,
       ONE_MINUS_SRC_ALPHA: 0x0303,
@@ -360,6 +362,7 @@ describe('aether-spire flagship WebGL2 3D renderer', () => {
       TEXTURE1: 0x84c1,
       TEXTURE2: 0x84c2,
       TEXTURE3: 0x84c3,
+      TEXTURE4: 0x84c4,
       TEXTURE_2D: 0x0de1,
       TEXTURE_MIN_FILTER: 0x2801,
       TEXTURE_MAG_FILTER: 0x2800,
@@ -431,6 +434,7 @@ describe('aether-spire flagship WebGL2 3D renderer', () => {
       enable: noop,
       disable: noop,
       cullFace: noop,
+      frontFace: noop,
       depthMask: noop,
       blendFunc: noop,
       polygonOffset: noop,
@@ -456,17 +460,17 @@ describe('aether-spire flagship WebGL2 3D renderer', () => {
     renderer.init(canvas, makeMeshMap());
     renderer.render(makeSampleFrame(false));
 
-    // drawArrays: floor (1) + telegraphs (1) + fx3d (1) + 4 bloom blur passes + composite (1) + hud (1) = 9
-    expect(drawArraysCalls).toBe(9);
+    // drawArrays: refl fx3d (1) + floor (1) + telegraphs (1) + fx3d (1) + 4 bloom blur passes + composite (1) + hud (1) = 10
+    expect(drawArraysCalls).toBe(10);
     // drawArraysInstanced: GPU-instanced particles = 1
     expect(instancedCalls).toBe(1);
-    // drawElements: shadow pass (2 castShadow) + MRT meshes (3) = 5
-    expect(drawElementsCalls).toBe(5);
+    // drawElements: shadow pass (2 castShadow) + reflection pass (3) + MRT meshes (3) = 8
+    expect(drawElementsCalls).toBe(8);
 
     renderer.dispose?.();
-    // stoneTex, stoneNormTex, concreteTex, shadowDepthTex, sceneColorTex, sceneBloomTex, sceneDepthTex, bloomTexA, bloomTexB = 9
-    expect(deletedTextures).toBe(9);
-    expect(deletedFbos).toBe(4);
+    // stoneTex, stoneNormTex, concreteTex, shadowDepthTex, reflColorTex, reflDepthTex, sceneColorTex, sceneBloomTex, sceneDepthTex, bloomTexA, bloomTexB = 11
+    expect(deletedTextures).toBe(11);
+    expect(deletedFbos).toBe(5);
     expect(deletedPrograms).toBe(9);
   });
 });

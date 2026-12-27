@@ -1,15 +1,12 @@
 /**
  * GLSL ES 3.00 шейдеры флагманского WebGL2 3D-рендера Aether Spire:
  *  1) SHADOW: Directional Shadow Map 1024×1024 (PCF 3×3);
- *  2) FLOOR (MRT: цвет + Bloom): 3 уникальных биома пола, hazards и до 12 точечных светов;
- *  3) MESH (MRT: цвет + Bloom): 6 материалов, PCF-тени, 12 точечных светов, hitFlash и chill;
- *  4) TELEGRAPH (MRT): антиалиасные телеграфы атак (circle, line, ring, cone);
- *  5) PARTICLE (MRT, GPU-инстансинг): сотни частиц за 1 drawArraysInstanced;
- *  6) FX3D (MRT): 3D-дуги комбо и цепные молнии / лучи боссов;
- *  7) BLUR + COMPOSITE: полуразмерный ping-pong Gaussian Bloom + ACES tonemap и биом-грейд;
- *  8) HUD: векторный 2D-слой поверх пост-обработки.
- *
- * Примечание: строки GLSL записаны компактно без лишних комментариев ради экономии бюджета #png-engine.
+ *  2) REFLECTION (480×270): планарное зеркальное отражение 3D-мешей, факелов, клинка,
+ *     снарядов, боссов и слешей относительно плоскости пола y = 0;
+ *  3) FLOOR (MRT: цвет + Bloom): глубокие контрастные 3 биома пола с реальными отражениями,
+ *     опасными зонами hazards и до 12 динамических точечных источников света;
+ *  4) MESH (MRT: цвет + Bloom): 6 материалов с приглушённым ambient, PCF-тенями и 12 светами;
+ *  5) TELEGRAPH / PARTICLE (GPU-инстансинг) / FX3D / Ping-Pong Bloom / ACES Composite / HUD.
  */
 
 import { MAX_POINT_LIGHTS } from '../types';
@@ -41,7 +38,7 @@ float a=clamp(1.-d*pr.w,0.,1.);a=a*a*ci.w;
 if(a<=.002)continue;
 vec3 L=toL/d;
 float ndl=max(dot(N,L),0.);
-dS+=ci.rgb*max((dot(N,L)+.25)/1.25,0.)*a;
+dS+=ci.rgb*max((dot(N,L)+.22)/1.22,0.)*a;
 if(spS>.001&&ndl>0.){
 vec3 H=normalize(L+V);
 sS+=ci.rgb*pow(max(dot(N,H),0.),spP)*spS*a;
@@ -91,12 +88,12 @@ in vec4 vLightPos;
 layout(location=0) out vec4 outColor;
 layout(location=1) out vec4 outBloom;
 uniform vec3 uCamEye,uSunDir;
+uniform vec2 uRes,uArenaHalf;
 uniform float uTime,uRoomCleared;
 uniform int uBiome,uHazardCount;
-uniform vec2 uArenaHalf;
 uniform vec4 uHazards[${MAX_HAZARDS}];
 uniform float uHazardKinds[${MAX_HAZARDS}];
-uniform sampler2D uStoneTex,uStoneNorm,uConcreteTex;
+uniform sampler2D uStoneTex,uStoneNorm,uConcreteTex,uReflTex;
 ${SHADOW_AND_LIGHTS_GLSL}
 float sdBox2(vec2 p,vec2 b){vec2 q=abs(p)-b;return length(max(q,0.))+min(max(q.x,q.y),0.);}
 void main(){
@@ -114,61 +111,67 @@ float runeP=clamp(rCir+rTik*.7,0.,1.);
 vec2 cell=abs(fract(xz*.42)-.5);
 float groove=smoothstep(.465,.494,max(cell.x,cell.y));
 vec3 N=vec3(0.,1.,0.);
-vec3 albedo=vec3(.2,.28,.32),amb=vec3(.16,.24,.30),sunC=vec3(.86,.95,1.),em=vec3(0.);
-float spP=42.,spS=.62;
+vec3 albedo=vec3(.12,.18,.22),amb=vec3(.06,.11,.15),sunC=vec3(.30,.40,.48),em=vec3(0.);
+vec3 reflTint=vec3(.88,.98,1.);
+float spP=46.,spS=.88,reflAmt=.36,rippleAmp=.0015,bloomFloorCap=.65;
 if(dArena>.35){
 float ef=smoothstep(.35,4.2,dArena);
 if(uBiome==0){
 float sw=sin(xz.y*.55+uTime*1.3)*.5+.5;
-albedo=mix(vec3(.04,.16,.21),vec3(.07,.24,.30),sw*(1.-ef*.6));
-float foam=(1.-smoothstep(.35,1.05,dArena))*.65;
-albedo=mix(albedo,vec3(.36,.84,.86),foam*.55);
-spP=60.;spS=.75;
-em=vec3(.03,.20,.24)*(1.-ef*.65);
+albedo=mix(vec3(.012,.052,.078),vec3(.028,.10,.135),sw*(1.-ef*.65));
+float foam=(1.-smoothstep(.35,.95,dArena))*.6;
+albedo=mix(albedo,vec3(.22,.62,.68),foam*.45);
+amb=vec3(.032,.072,.098);sunC=vec3(.14,.22,.29);
+spP=72.;spS=1.18;reflAmt=.76*(1.-ef*.42);rippleAmp=.0040;
+em=vec3(.012,.095,.125)*(1.-ef*.7);
 }else if(uBiome==1){
 float wp=sin(xz.x*.26+xz.y*.18+uTime*.35)*1.3;
 float cr=abs(sin(xz.x*.30-xz.y*.22+wp+concH*2.2));
-float mg=1.-smoothstep(.06,.30,cr);
-albedo=mix(vec3(.08,.05,.07),vec3(.94,.36,.06),mg);
-em=vec3(1.10,.32,.04)*mg*(.62+.38*(1.-ef));
-spP=18.;spS=.14;
+float mg=1.-smoothstep(.05,.25,cr);
+albedo=mix(vec3(.028,.016,.024),vec3(.84,.26,.04),mg);
+amb=vec3(.038,.016,.024);sunC=vec3(.16,.10,.08);
+em=vec3(.96,.25,.03)*mg*(.52+.48*(1.-ef));
+spP=26.;spS=.28;reflAmt=.26*(1.-mg);rippleAmp=.0018;
 }else{
 float nb=.5+.5*sin(xz.x*.22-xz.y*.18+uTime*.45);
-albedo=mix(vec3(.04,.04,.12),vec3(.12,.07,.24),nb);
-float st=smoothstep(.978,.996,sin(xz.x*9.7+xz.y*13.3)*cos(xz.x*7.1-xz.y*11.7));
-em=vec3(.10,.07,.24)*nb*.42+vec3(.55,.88,1.)*st*1.1;
-spP=18.;spS=.14;
+albedo=mix(vec3(.014,.012,.044),vec3(.048,.028,.108),nb);
+amb=vec3(.030,.026,.072);sunC=vec3(.14,.12,.22);
+float st=smoothstep(.980,.996,sin(xz.x*9.7+xz.y*13.3)*cos(xz.x*7.1-xz.y*11.7));
+em=vec3(.042,.030,.12)*nb*.32+vec3(.55,.82,1.)*st*.95;
+spP=30.;spS=.34;reflAmt=.36*(1.-ef*.5);rippleAmp=.001;
 }
 }else{
 float bm=smoothstep(-.62,-.02,dArena);
 float bt=smoothstep(-.82,-.60,dArena)*(1.-smoothstep(-.54,-.32,dArena));
 if(uBiome==0){
-albedo=mix(vec3(.15,.25,.31),vec3(.22,.35,.41),stoneH*.65+concH*.35+stoneN*.05);
-albedo=mix(albedo,albedo*.66,groove*.72);
-albedo=mix(albedo,vec3(.28,.43,.48),bm*.55);
-amb=vec3(.15,.27,.35);sunC=vec3(.78,.94,1.);
-spP=48.;spS=.76;
-float rp=(.60+.40*sin(uTime*2.4+rC*.7))*(.68+.32*uRoomCleared);
-em+=vec3(.14,.88,.84)*(runeP*.58+bt*.68)*rp;
+albedo=mix(vec3(.062,.112,.148),vec3(.108,.178,.222),stoneH*.65+concH*.35+stoneN*.05);
+albedo=mix(albedo,albedo*.46,groove*.84);
+albedo=mix(albedo,vec3(.15,.24,.29),bm*.52);
+amb=vec3(.038,.080,.116);sunC=vec3(.18,.26,.34);
+spP=60.;spS=1.24;reflAmt=.52*(1.-groove*.62);rippleAmp=.0015;reflTint=vec3(.84,.98,1.);
+float rp=(.58+.42*sin(uTime*2.4+rC*.7))*(.65+.35*uRoomCleared);
+em+=vec3(.09,.74,.72)*(runeP*.48+bt*.54)*rp;
 }else if(uBiome==1){
-albedo=mix(vec3(.13,.11,.14),vec3(.22,.18,.20),stoneH*.65+concH*.35);
-albedo=mix(albedo,vec3(.08,.06,.07),groove*.78);
-albedo=mix(albedo,vec3(.30,.21,.18),bm*.52);
-amb=vec3(.24,.13,.14);sunC=vec3(1.05,.76,.48);
-spP=34.;spS=.42;
+albedo=mix(vec3(.048,.040,.058),vec3(.094,.074,.090),stoneH*.65+concH*.35);
+albedo=mix(albedo,vec3(.026,.018,.028),groove*.86);
+albedo=mix(albedo,vec3(.14,.095,.090),bm*.50);
+amb=vec3(.050,.025,.036);sunC=vec3(.21,.14,.10);
+spP=54.;spS=1.08;reflAmt=.46*(1.-groove*.65);rippleAmp=.0013;reflTint=vec3(1.12,.90,.74);
 float vn=smoothstep(.58,.78,concH)*groove;
 float fp=.72+.28*sin(uTime*3.1+xz.x*.45-xz.y*.38);
-em+=vec3(1.15,.38,.06)*(vn*.38+runeP*.55+bt*.65)*fp;
+em+=vec3(1.06,.32,.04)*(vn*.36+runeP*.46+bt*.50)*fp;
 }else{
-float mv=smoothstep(.42,.58,sin(xz.x*.52+xz.y*.40+concH*3.5)*.5+.5);
-albedo=mix(vec3(.76,.73,.71),vec3(.90,.88,.84),mv*.55+stoneH*.45);
-albedo=mix(albedo,vec3(.88,.70,.28),clamp(groove*.56+bt*.85,0.,1.));
-albedo=mix(albedo,vec3(.66,.60,.68),bm*.45);
-amb=vec3(.34,.30,.48);sunC=vec3(1.04,.96,.86);
-spP=64.;spS=.82;
+float mv=smoothstep(.38,.62,sin(xz.x*.52+xz.y*.40+concH*3.5)*.5+.5);
+albedo=mix(vec3(.062,.060,.130),vec3(.122,.112,.218),mv*.58+stoneH*.42);
+vec3 gold=vec3(.76,.58,.20);
+albedo=mix(albedo,gold,clamp(groove*.60+bt*.86,0.,1.));
+albedo=mix(albedo,vec3(.18,.16,.28),bm*.48);
+amb=vec3(.052,.048,.115);sunC=vec3(.22,.20,.30);
+spP=78.;spS=1.14;reflAmt=.58*(1.-groove*.52);rippleAmp=.0007;reflTint=vec3(.94,.95,1.10);
+bloomFloorCap=.30;
 float ap=.68+.32*sin(uTime*2.8-rC*.6);
-vec3 ac=mix(vec3(.58,.28,1.),vec3(.20,.92,.98),.5+.5*sin(uTime+xz.x*.25));
-em+=ac*(runeP*.78+bt*.45)*ap;
+vec3 ac=mix(vec3(.50,.22,.92),vec3(.15,.82,.92),.5+.5*sin(uTime+xz.x*.25));
+em+=ac*(runeP*.40+bt*.24)*ap;
 }
 for(int i=0;i<${MAX_HAZARDS};i++){
 if(i>=uHazardCount)break;
@@ -180,17 +183,20 @@ if(mk>.005||rm>.005){
 float hk=uHazardKinds[i];
 if(hk<.5){
 float bl=.5+.5*sin(xz.x*2.2+uTime*3.)*cos(xz.y*2.-uTime*2.4);
-vec3 lc=mix(vec3(.95,.26,.04),vec3(1.,.82,.22),bl*.72+concH*.28);
-albedo=mix(albedo,lc,mk);albedo=mix(albedo,vec3(.18,.10,.08),rm*.75);
-em=mix(em,lc*1.55,mk)+vec3(.95,.32,.06)*rm*.48;
+vec3 lc=mix(vec3(.95,.24,.03),vec3(1.,.78,.18),bl*.72+concH*.28);
+albedo=mix(albedo,lc,mk);albedo=mix(albedo,vec3(.08,.04,.035),rm*.82);
+em=mix(em,lc*1.36,mk)+vec3(.90,.26,.04)*rm*.42;
+reflAmt=mix(reflAmt,.08,mk);
 }else if(hk<1.5){
-albedo=mix(albedo,vec3(.06,.29,.37),mk*.88);
-spP=mix(spP,80.,mk);spS=mix(spS,1.15,mk);
-em+=vec3(.12,.64,.70)*rm*.48;
+albedo=mix(albedo,vec3(.020,.12,.18),mk*.94);
+spP=mix(spP,96.,mk);spS=mix(spS,1.50,mk);
+reflAmt=mix(reflAmt,.82,mk);rippleAmp=mix(rippleAmp,.0040,mk);
+em+=vec3(.07,.46,.54)*rm*.42;
 }else{
 float sw=.5+.5*sin(length(xz-hz.xy)*3.2-uTime*4.);
-albedo=mix(albedo,vec3(.08,.04,.18),mk);
-em=mix(em,mix(vec3(.55,.16,.98),vec3(.16,.86,1.),sw)*1.2,mk*.85+rm*.55);
+albedo=mix(albedo,vec3(.030,.018,.085),mk);
+em=mix(em,mix(vec3(.44,.12,.84),vec3(.12,.72,.90),sw)*.68,mk*.82+rm*.44);
+reflAmt=mix(reflAmt,.54,mk);
 }
 }
 }
@@ -198,14 +204,32 @@ em=mix(em,mix(vec3(.55,.16,.98),vec3(.16,.86,1.),sw)*1.2,mk*.85+rm*.55);
 float ndl=max(dot(N,L),0.);
 float sh=(dArena<=.35)?sampleShadowPCF(vLightPos,ndl):1.;
 vec3 H=normalize(L+V);
-float sSp=pow(max(dot(N,H),0.),spP)*spS*.32*sh;
+float sSp=pow(max(dot(N,H),0.),spP)*spS*.14*sh;
 vec3 pD,pS;
 evalPointLights(vWorldPos,N,V,spP,spS,pD,pS);
-vec3 lit=albedo*(amb*.64+sunC*ndl*(.18+.82*sh)+pD*.88)+sunC*sSp+pS*.78+em;
+vec3 lit=albedo*(amb+sunC*ndl*(.12+.88*sh)+pD*1.76)+sunC*sSp+pS*1.28+em;
+vec2 rUv=gl_FragCoord.xy/uRes;
+rUv+=vec2(sin(xz.y*3.2+uTime*2.2),cos(xz.x*2.8-uTime*1.8))*rippleAmp;
+vec4 rf=texture(uReflTex,clamp(rUv,vec2(.002),vec2(.998)));
+float fres=mix(.74,1.22,pow(1.-max(V.y,0.),2.1));
+float rPk=max(rf.r,max(rf.g,rf.b));
+lit+=rf.rgb*(1.+rPk*.36)*reflTint*rf.a*reflAmt*fres;
+if(uBiome==1&&dArena<=.35&&uHazardCount>0){
+float lavGlow=0.;
+for(int i=0;i<${MAX_HAZARDS};i++){
+if(i>=uHazardCount)break;
+if(uHazardKinds[i]<.5){
+float dL=max(0.,sdBox2(xz-uHazards[i].xy,uHazards[i].zw));
+lavGlow+=exp(-dL*.58);
+}
+}
+lit+=vec3(.92,.28,.04)*min(lavGlow,1.15)*.22*(1.-groove*.45);
+}
 float df=smoothstep(22.,42.,length(xz));
-vec3 af=(uBiome==0)?vec3(.03,.11,.15):(uBiome==1?vec3(.09,.04,.05):vec3(.05,.04,.14));
+vec3 af=(uBiome==0)?vec3(.009,.036,.058):(uBiome==1?vec3(.036,.014,.020):vec3(.018,.014,.052));
 lit=mix(lit,af,df);
-vec3 bloom=max(em*.74+pS*.24-vec3(.16),vec3(0.))*(1.-df);
+vec3 reflBloom=max(rf.rgb-vec3(.62),vec3(0.))*rf.a*reflAmt*.42;
+vec3 bloom=max(em*bloomFloorCap+pS*(uBiome==2?.14:.26)+reflBloom-vec3(.18),vec3(0.))*(1.-df);
 outColor=vec4(lit,1.);
 outBloom=vec4(bloom,1.);
 }
@@ -248,42 +272,44 @@ void main(){
 vec3 N=normalize(vWorldNormal),V=normalize(uCamEye-vWorldPos),L=normalize(uSunDir),H=normalize(L+V);
 float ndl=max(dot(N,L),0.),fr=pow(1.-max(dot(N,V),0.),2.6);
 if(uMaterial==5){
-float core=.72+.44*max(dot(N,V),0.);
-vec3 glow=uColor*min(max(uEmissive,.95),2.4)*core;
+float core=.74+.42*max(dot(N,V),0.);
+vec3 glow=uColor*min(max(uEmissive,1.0),2.5)*core;
 glow=mix(glow,vec3(1.38,1.32,1.22),uHitFlash*.65);
 outColor=vec4(glow,1.);
-outBloom=vec4(max(glow-vec3(.28),vec3(0.))*.82,1.);
+outBloom=vec4(max(glow-vec3(.24),vec3(0.))*.85,1.);
 return;
 }
 float sh=sampleShadowPCF(vLightPos,ndl);
 vec3 al=uColor,rT=vec3(.55,.85,1.),em=vec3(0.);
-float spP=24.,spS=.22,rS=.22;
-if(uMaterial==0){al*=.91+sampleTri(vWorldPos,N)*.14;spP=18.;spS=.14;rS=.16;}
-else if(uMaterial==1){spP=56.;spS=.78;rT=vec3(.95,.88,.72);rS=.36;}
-else if(uMaterial==2){al*=.76;spP=22.;spS=.24;rT=vec3(.42,.96,1.);rS=.52;}
-else if(uMaterial==3){al*=.82;spP=36.;spS=.44;rT=vec3(1.,.42,.32);rS=.32;}
+float spP=24.,spS=.24,rS=.24;
+if(uMaterial==0){
+al*=(uBiome==2?.70:.86)+sampleTri(vWorldPos,N)*.14;
+spP=24.;spS=.20;rS=.20;
+}else if(uMaterial==1){spP=56.;spS=.82;rT=vec3(.95,.88,.72);rS=.38;}
+else if(uMaterial==2){al*=.84;spP=24.;spS=.28;rT=vec3(.42,.96,1.);rS=.66;}
+else if(uMaterial==3){al*=.88;spP=38.;spS=.48;rT=vec3(1.,.44,.34);rS=.46;}
 else if(uMaterial==4){
-al=mix(vec3(.14,.16,.22),uColor*.58,.62);spP=68.;spS=.92;
+al=mix(vec3(.12,.14,.20),uColor*.62,.62);spP=68.;spS=.96;
 float vn=smoothstep(.84,.96,sin(vWorldPos.y*5.8+vWorldPos.x*3.4+uTime*2.6));
 em+=uColor*vn*clamp(uEmissive,.5,1.6)*.95;
-rT=mix(uColor,vec3(1.,.84,.45),.45);rS=.46;
+rT=mix(uColor,vec3(1.,.84,.45),.48);rS=.56;
 }
-if(uEmissive>.01&&uMaterial!=4)em+=uColor*min(uEmissive,1.2)*.42;
-vec3 amb=(uBiome==0)?vec3(.16,.28,.36):(uBiome==1?vec3(.24,.12,.14):vec3(.32,.28,.46));
-vec3 sunC=(uBiome==0)?vec3(.84,.96,1.):(uBiome==1?vec3(1.08,.78,.48):vec3(1.04,.96,.86));
+if(uEmissive>.01&&uMaterial!=4)em+=uColor*min(uEmissive,1.2)*.46;
+vec3 amb=(uBiome==0)?vec3(.048,.095,.145):(uBiome==1?vec3(.068,.034,.050):vec3(.078,.072,.155));
+vec3 sunC=(uBiome==0)?vec3(.24,.32,.42):(uBiome==1?vec3(.32,.21,.15):vec3(.30,.28,.38));
 vec3 pD,pS;
 evalPointLights(vWorldPos,N,V,spP,spS,pD,pS);
 float hemi=N.y*.5+.5;
-vec3 lit=al*(amb*(.48+.52*hemi)+sunC*ndl*(.18+.82*sh)+pD*.78);
-lit+=sunC*pow(max(dot(N,H),0.),spP)*spS*(.25+.75*sh)+pS*.68+rT*fr*rS+em;
+vec3 lit=al*(amb*(.42+.58*hemi)+sunC*ndl*(.12+.88*sh)+pD*1.62);
+lit+=sunC*pow(max(dot(N,H),0.),spP)*spS*(.20+.80*sh)+pS*1.08+rT*fr*rS+em;
 if(uChill>.01){
 vec3 ic=vec3(.38,.88,1.);
-lit=mix(lit,ic*(.62+.45*ndl),uChill*.48)+ic*fr*uChill*.58;
+lit=mix(lit,ic*(.60+.45*ndl),uChill*.48)+ic*fr*uChill*.62;
 }
 vec3 hB=vec3(0.);
 if(uHitFlash>.01){lit=mix(lit,vec3(1.28,1.24,1.16),uHitFlash*.75);hB=vec3(.82,.76,.64)*uHitFlash*.55;}
 outColor=vec4(lit,1.);
-outBloom=vec4(max(em*.76+hB-vec3(.14),vec3(0.)),1.);
+outBloom=vec4(max(em*.78+hB-vec3(.14),vec3(0.)),1.);
 }
 `;
 
@@ -435,11 +461,11 @@ vec3 aces(vec3 x){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);}
 void main(){
 vec2 off=(vUv-.5)*uShake*.0055;
 vec3 sc=vec3(texture(uSceneTex,vUv+off).r,texture(uSceneTex,vUv).g,texture(uSceneTex,vUv-off).b);
-float bS=(uBiome==1)?.74:(uBiome==2?.64:.70);
-vec3 c=aces((sc+texture(uBloomTex,vUv).rgb*bS)*1.08);
-c*=(uBiome==0)?vec3(.96,1.02,1.04):(uBiome==1?vec3(1.05,.98,.94):vec3(1.01,1.,1.04));
+float bS=(uBiome==1)?.78:(uBiome==2?.54:.74);
+vec3 c=aces((sc+texture(uBloomTex,vUv).rgb*bS)*1.06);
+c*=(uBiome==0)?vec3(.96,1.02,1.05):(uBiome==1?vec3(1.06,.97,.93):vec3(.98,.97,1.06));
 vec2 p=vUv*2.-1.;
-c*=clamp(1.-dot(p*vec2(.75,.9),p*vec2(.75,.9))*.22,.68,1.);
+c*=clamp(1.-dot(p*vec2(.78,.92),p*vec2(.78,.92))*.30,.58,1.);
 float e=smoothstep(.35,1.15,length(p));
 c=mix(c,vec3(.95,.14,.12),e*uHitFlash*.55);
 c=mix(c,vec3(.16,.94,.62),e*uHealFlash*.45);

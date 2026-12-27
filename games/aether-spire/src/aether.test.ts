@@ -553,4 +553,65 @@ describe('Aether Spire — deterministic serialization <= 4 KB and render contra
       expect(Number.isFinite(overlay[i])).toBe(true);
     }
   });
+
+  it('decays all screen/combat flashes, shake, and particles cleanly to 0 across relic choice, portal transitions, low HP, and gameover (#49)', () => {
+    const state = createInitialAetherState();
+    state.safeTicks = 0;
+
+    // 1. Вспышки урона/лечения не залипают в режиме выбора реликвии (phase === 'relic')
+    state.phase = 'relic';
+    state.relicChoices = [0, 1, 2];
+    state.hero.hurtFlash = 16;
+    state.hero.healFlash = 22;
+    state.transitionFlash = 1.0;
+    state.shakeMag = 0.5;
+    state.enemies[0].hitFlash = 10;
+
+    const initialFrame = buildAetherRenderFrame(state, 0);
+    expect(initialFrame.hud.hitFlash).toBeLessThanOrEqual(1);
+    expect(initialFrame.hud.healFlash).toBeLessThanOrEqual(1);
+    expect(initialFrame.arena.transitionFlash).toBeLessThanOrEqual(1);
+
+    for (let i = 0; i < 30; i++) {
+      stepAether(state, FIXED_DT, makeInput());
+    }
+    const relicAfter = buildAetherRenderFrame(state, 0);
+    expect(relicAfter.hud.hitFlash).toBe(0);
+    expect(relicAfter.hud.healFlash).toBe(0);
+    expect(relicAfter.arena.transitionFlash).toBe(0);
+    expect(relicAfter.camera.shake).toBe(0);
+    expect(state.enemies[0].hitFlash).toBe(0);
+
+    // 2. При смертельном уроне в Obsidian Forge (gameover) вспышка, тряска и частицы полностью затухают
+    const forgeState = createInitialAetherState();
+    forgeState.biome = 1;
+    forgeState.room = 0;
+    forgeState.safeTicks = 0;
+    forgeState.hero.hp = 5;
+    forgeState.hero.x = 0;
+    forgeState.hero.z = -5.8; // канал лавы в Obsidian Forge
+    forgeState.tick = 21; // на следующем тике (22) лава нанесёт 12 урона -> gameover
+    stepAether(forgeState, FIXED_DT, makeInput());
+    expect(forgeState.status).toBe('gameover');
+    expect(forgeState.hero.hurtFlash).toBeGreaterThan(0);
+    expect(forgeState.shakeMag).toBeGreaterThan(0);
+
+    for (let i = 0; i < 45; i++) {
+      stepAether(forgeState, FIXED_DT, makeInput());
+    }
+    const overFrame = buildAetherRenderFrame(forgeState, 0);
+    expect(overFrame.hud.hitFlash).toBe(0);
+    expect(overFrame.hud.healFlash).toBe(0);
+    expect(overFrame.arena.transitionFlash).toBe(0);
+    expect(overFrame.camera.shake).toBe(0);
+    expect(overFrame.particles.length).toBe(0);
+    expect(overFrame.slashes.length).toBe(0);
+    expect(overFrame.lightning.length).toBe(0);
+    expect(overFrame.lights.length).toBeLessThanOrEqual(MAX_POINT_LIGHTS);
+    for (const l of overFrame.lights) {
+      expect(Number.isFinite(l.intensity)).toBe(true);
+      expect(l.intensity).toBeGreaterThan(0);
+      expect(l.intensity).toBeLessThanOrEqual(3.5);
+    }
+  });
 });

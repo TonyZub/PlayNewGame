@@ -403,6 +403,9 @@ function setupRoom(
   state.hero.facing = f32(-Math.PI * 0.5); // смотрит на север (-Z) вглубь зала
   state.hero.dashTicks = 0;
   state.hero.echoSlashTicks = 0;
+  state.hero.hurtFlash = 0;
+  state.shakeMag = 0;
+  state.hitStopTicks = 0;
 
   // Стартовая защита 3.6 сек в комнате 1-1 (обеспечивает безопасные первые 2-3+ сек и 300 idle тиков)
   state.safeTicks = biome === 0 && room === 0 ? 216 : 36;
@@ -1036,7 +1039,6 @@ function updateEnemies(
     const e = state.enemies[i];
     e.prevX = e.x;
     e.prevZ = e.z;
-    if (e.hitFlash > 0) e.hitFlash--;
     if (e.chillTicks > 0) e.chillTicks--;
 
     // Горение от Solar Cleave / Cinder Trail
@@ -1968,6 +1970,17 @@ function applyPortalTransition(
   setupRoom(state, nextBiome, nextRoom, reward === 'relic', rng);
 }
 
+/** Гарантированное затухание всех экранных и боевых вспышек на каждом тике (включая relic/hitStop/gameover). */
+function decayVisualTimers(state: AetherState, dt: number): void {
+  state.shakeMag = f32(Math.max(0, state.shakeMag - dt * 1.8));
+  state.transitionFlash = f32(Math.max(0, state.transitionFlash - dt * 2.5));
+  if (state.hero.hurtFlash > 0) state.hero.hurtFlash--;
+  if (state.hero.healFlash > 0) state.hero.healFlash--;
+  for (let i = 0; i < state.enemies.length; i++) {
+    if (state.enemies[i].hitFlash > 0) state.enemies[i].hitFlash--;
+  }
+}
+
 /**
  * Выполняет один фиксированный шаг симуляции Aether Spire (`dt = 1 / 60`).
  * Возвращает список звуковых событий для `src/audio.ts`.
@@ -2003,15 +2016,18 @@ export function stepAether(
   state.prevButtons = curButtons;
   state.prevKeysMask = curKeysMask;
 
+  // Все экранные вспышки (hit/heal/transition/shake) затухают безусловно даже при gameover/victory
   if (state.status !== 'playing') {
+    decayVisualTimers(state, dt);
+    updateVisualFx(state, dt);
+    canonicalizeAetherState(state);
     return events;
   }
 
   const rng = makeRng(state);
   state.tick = (state.tick + 1) >>> 0;
   state.elapsedTime = f32(state.elapsedTime + dt);
-  state.shakeMag = f32(Math.max(0, state.shakeMag - dt * 1.8));
-  state.transitionFlash = f32(Math.max(0, state.transitionFlash - dt * 2.5));
+  decayVisualTimers(state, dt);
   if (state.bannerTicks > 0) state.bannerTicks--;
 
   // Режим выбора 1 из 3 реликвий на Алтаре (бой на паузе до выбора!)
@@ -2076,8 +2092,6 @@ export function stepAether(
   if (h.dashCd > 0) h.dashCd--;
   if (h.invulnTicks > 0) h.invulnTicks--;
   if (h.aegisCd > 0) h.aegisCd--;
-  if (h.hurtFlash > 0) h.hurtFlash--;
-  if (h.healFlash > 0) h.healFlash--;
   if (h.comboWindowTicks > 0) {
     h.comboWindowTicks--;
     if (h.comboWindowTicks === 0) h.comboStep = 0;

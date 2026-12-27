@@ -9,7 +9,7 @@
  *  5) TELEGRAPH / PARTICLE (GPU-инстансинг) / FX3D / Ping-Pong Bloom / ACES Composite / HUD.
  */
 
-import { MAX_POINT_LIGHTS } from '../types';
+import { MAX_FLOOR_SEGMENTS, MAX_POINT_LIGHTS } from '../types';
 
 export const MAX_HAZARDS = 8;
 
@@ -72,12 +72,14 @@ export const FLOOR_VERT = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
 uniform mat4 uViewProj,uLightVP;
+uniform vec2 uCamTarget;
 out vec3 vWorldPos;
 out vec4 vLightPos;
 void main(){
-vWorldPos=aPos;
-vLightPos=uLightVP*vec4(aPos,1.);
-gl_Position=uViewProj*vec4(aPos,1.);
+vec3 wp=vec3(aPos.x+uCamTarget.x,aPos.y,aPos.z+uCamTarget.y);
+vWorldPos=wp;
+vLightPos=uLightVP*vec4(wp,1.);
+gl_Position=uViewProj*vec4(wp,1.);
 }
 `;
 
@@ -88,9 +90,10 @@ in vec4 vLightPos;
 layout(location=0) out vec4 outColor;
 layout(location=1) out vec4 outBloom;
 uniform vec3 uCamEye,uSunDir;
-uniform vec2 uRes,uArenaHalf;
+uniform vec2 uRes,uCamTarget,uRuneCenter;
 uniform float uTime,uRoomCleared;
-uniform int uBiome,uHazardCount;
+uniform int uBiome,uSegCount,uHazardCount;
+uniform vec4 uSegments[${MAX_FLOOR_SEGMENTS}];
 uniform vec4 uHazards[${MAX_HAZARDS}];
 uniform float uHazardKinds[${MAX_HAZARDS}];
 uniform sampler2D uStoneTex,uStoneNorm,uConcreteTex,uReflTex;
@@ -99,15 +102,21 @@ float sdBox2(vec2 p,vec2 b){vec2 q=abs(p)-b;return length(max(q,0.))+min(max(q.x
 void main(){
 vec2 xz=vWorldPos.xz;
 vec3 V=normalize(uCamEye-vWorldPos),L=normalize(uSunDir);
-float dArena=sdBox2(xz,uArenaHalf);
+float dArena=1e4;
+for(int i=0;i<${MAX_FLOOR_SEGMENTS};i++){
+if(i>=uSegCount)break;
+vec4 sg=uSegments[i];
+dArena=min(dArena,sdBox2(xz-sg.xy,sg.zw));
+}
 vec2 tUv=xz*.12;
 float stoneH=textureLod(uStoneTex,tUv,3.2).r;
 float stoneN=textureLod(uStoneNorm,tUv,3.4).r*2.-1.;
 float concH=textureLod(uConcreteTex,xz*.09,3.2).r;
-float rC=length(xz);
+vec2 rP=xz-uRuneCenter;
+float rC=length(rP);
 float rCir=(1.-smoothstep(.05,.14,abs(rC-3.6)))+(1.-smoothstep(.04,.12,abs(rC-5.4)))*.7;
-float rTik=smoothstep(.76,.94,cos(atan(xz.y,xz.x)*16.))*smoothstep(3.6,3.8,rC)*(1.-smoothstep(5.2,5.4,rC));
-float runeP=clamp(rCir+rTik*.7,0.,1.);
+float rTik=smoothstep(.76,.94,cos(atan(rP.y,rP.x)*16.))*smoothstep(3.6,3.8,rC)*(1.-smoothstep(5.2,5.4,rC));
+float runeP=clamp(rCir+rTik*.7,0.,1.)*(1.-smoothstep(-1.25,-.45,dArena));
 vec2 cell=abs(fract(xz*.42)-.5);
 float groove=smoothstep(.465,.494,max(cell.x,cell.y));
 vec3 N=vec3(0.,1.,0.);
@@ -225,7 +234,7 @@ lavGlow+=exp(-dL*.58);
 }
 lit+=vec3(.92,.28,.04)*min(lavGlow,1.15)*.22*(1.-groove*.45);
 }
-float df=smoothstep(22.,42.,length(xz));
+float df=smoothstep(22.,42.,length(xz-uCamTarget));
 vec3 af=(uBiome==0)?vec3(.009,.036,.058):(uBiome==1?vec3(.036,.014,.020):vec3(.018,.014,.052));
 lit=mix(lit,af,df);
 vec3 reflBloom=max(rf.rgb-vec3(.62),vec3(0.))*rf.a*reflAmt*.42;
@@ -456,13 +465,34 @@ precision highp float;
 in vec2 vUv;
 out vec4 fragColor;
 uniform sampler2D uSceneTex,uBloomTex;
+uniform vec2 uInvRes;
 uniform int uBiome;
 uniform float uHitFlash,uHealFlash,uTransitionFlash,uShake;
 vec3 aces(vec3 x){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);}
+float lum(vec3 c){return dot(c,vec3(.299,.587,.114));}
+vec3 fxaa(vec2 uv){
+vec3 nw=texture(uSceneTex,uv-uInvRes).rgb;
+vec3 ne=texture(uSceneTex,uv+vec2(uInvRes.x,-uInvRes.y)).rgb;
+vec3 sw=texture(uSceneTex,uv+vec2(-uInvRes.x,uInvRes.y)).rgb;
+vec3 se=texture(uSceneTex,uv+uInvRes).rgb;
+vec3 m=texture(uSceneTex,uv).rgb;
+float lNW=lum(nw),lNE=lum(ne),lSW=lum(sw),lSE=lum(se),lM=lum(m);
+float lMin=min(lM,min(min(lNW,lNE),min(lSW,lSE)));
+float lMax=max(lM,max(max(lNW,lNE),max(lSW,lSE)));
+if(lMax-lMin<max(.04,lMax*.12))return m;
+vec2 d=vec2(-((lNW+lNE)-(lSW+lSE)),((lNW+lSW)-(lNE+lSE)));
+float r=1./(min(abs(d.x),abs(d.y))+max((lNW+lNE+lSW+lSE)*.03125,.0078125));
+d=clamp(d*r,vec2(-6.),vec2(6.))*uInvRes;
+vec3 a=.5*(texture(uSceneTex,uv+d*(1./3.-.5)).rgb+texture(uSceneTex,uv+d*(2./3.-.5)).rgb);
+vec3 b=a*.5+.25*(texture(uSceneTex,uv-d*.5).rgb+texture(uSceneTex,uv+d*.5).rgb);
+float lB=lum(b);
+return(lB<lMin||lB>lMax)?a:b;
+}
 void main(){
 float sh=clamp(uShake,0.,1.);
 vec2 off=(vUv-.5)*sh*.0055;
-vec3 sc=vec3(texture(uSceneTex,vUv+off).r,texture(uSceneTex,vUv).g,texture(uSceneTex,vUv-off).b);
+vec3 sc=fxaa(vUv);
+if(sh>.01)sc=vec3(texture(uSceneTex,vUv+off).r,sc.g,texture(uSceneTex,vUv-off).b);
 float bS=(uBiome==1)?.78:(uBiome==2?.54:.74);
 vec3 c=aces((sc+texture(uBloomTex,vUv).rgb*bS)*1.06);
 c*=(uBiome==0)?vec3(.96,1.02,1.05):(uBiome==1?vec3(1.06,.97,.93):vec3(.98,.97,1.06));

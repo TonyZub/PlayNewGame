@@ -88,6 +88,12 @@ function makeSampleFrame(withRelicCards = false): AetherRenderFrame {
       room: 0,
       halfW: 11.5,
       halfD: 9.5,
+      segments: [
+        { x: 0, z: 16, hw: 4.2, hd: 5.0 },
+        { x: 0, z: 7, hw: 2.6, hd: 5.5 },
+        { x: 0, z: -4, hw: 11.5, hd: 8.5 },
+      ],
+      runeCenter: [0, -4],
       hazards: [{ x: 4, z: -2, hw: 2, hd: 1.2, kind: 'water' }],
       roomCleared: false,
       transitionFlash: 0,
@@ -696,6 +702,182 @@ describe('aether-spire flagship WebGL2 3D renderer', () => {
       expect(v).toBeGreaterThanOrEqual(0);
       expect(v).toBeLessThanOrEqual(4);
     }
+
+    renderer.dispose?.();
+  });
+
+  it('supports multi-segment walkthrough floors (up to 8), 2K resize with 960x540 half-res FBO caps, FXAA uInvRes, and logical 960x540 HUD (#53)', () => {
+    const noop = () => undefined;
+    const texSizes: Array<[number, number]> = [];
+    const viewports: Array<[number, number]> = [];
+    const uniform1iVals = new Map<string, number[]>();
+    const uniform2fVals = new Map<string, Array<[number, number]>>();
+
+    const gl = {
+      VERTEX_SHADER: 0x8b31,
+      FRAGMENT_SHADER: 0x8b30,
+      COMPILE_STATUS: 0x8b81,
+      LINK_STATUS: 0x8b82,
+      ARRAY_BUFFER: 0x8892,
+      ELEMENT_ARRAY_BUFFER: 0x8893,
+      STATIC_DRAW: 0x88e4,
+      DYNAMIC_DRAW: 0x88e8,
+      FLOAT: 0x1406,
+      UNSIGNED_BYTE: 0x1401,
+      UNSIGNED_SHORT: 0x1403,
+      UNSIGNED_INT: 0x1405,
+      TRIANGLES: 0x0004,
+      DEPTH_TEST: 0x0b71,
+      CULL_FACE: 0x0b44,
+      BACK: 0x0405,
+      CW: 0x0900,
+      CCW: 0x0901,
+      BLEND: 0x0be2,
+      SRC_ALPHA: 0x0302,
+      ONE_MINUS_SRC_ALPHA: 0x0303,
+      POLYGON_OFFSET_FILL: 0x8037,
+      COLOR_BUFFER_BIT: 0x4000,
+      DEPTH_BUFFER_BIT: 0x0100,
+      TEXTURE0: 0x84c0,
+      TEXTURE1: 0x84c1,
+      TEXTURE2: 0x84c2,
+      TEXTURE3: 0x84c3,
+      TEXTURE4: 0x84c4,
+      TEXTURE_2D: 0x0de1,
+      TEXTURE_MIN_FILTER: 0x2801,
+      TEXTURE_MAG_FILTER: 0x2800,
+      TEXTURE_WRAP_S: 0x2802,
+      TEXTURE_WRAP_T: 0x2803,
+      NEAREST: 0x2600,
+      LINEAR: 0x2601,
+      CLAMP_TO_EDGE: 0x812f,
+      RGBA: 0x1908,
+      RGBA8: 0x8058,
+      DEPTH_COMPONENT: 0x1902,
+      DEPTH_COMPONENT24: 0x81a6,
+      FRAMEBUFFER: 0x8d40,
+      COLOR_ATTACHMENT0: 0x8ce0,
+      COLOR_ATTACHMENT1: 0x8ce1,
+      DEPTH_ATTACHMENT: 0x8d00,
+      NONE: 0,
+      createShader: () => ({}),
+      shaderSource: noop,
+      compileShader: noop,
+      getShaderParameter: () => true,
+      deleteShader: noop,
+      createProgram: () => ({}),
+      attachShader: noop,
+      linkProgram: noop,
+      getProgramParameter: () => true,
+      deleteProgram: noop,
+      createVertexArray: () => ({}),
+      bindVertexArray: noop,
+      deleteVertexArray: noop,
+      createBuffer: () => ({}),
+      bindBuffer: noop,
+      bufferData: noop,
+      bufferSubData: noop,
+      deleteBuffer: noop,
+      enableVertexAttribArray: noop,
+      vertexAttribPointer: noop,
+      vertexAttribDivisor: noop,
+      createTexture: () => ({}),
+      bindTexture: noop,
+      texImage2D: (_t: number, _l: number, _i: number, w: number, h: number) => {
+        texSizes.push([w, h]);
+      },
+      texParameteri: noop,
+      generateMipmap: noop,
+      deleteTexture: noop,
+      createFramebuffer: () => ({}),
+      bindFramebuffer: noop,
+      framebufferTexture2D: noop,
+      deleteFramebuffer: noop,
+      drawBuffers: noop,
+      readBuffer: noop,
+      activeTexture: noop,
+      useProgram: noop,
+      getUniformLocation: (_prog: object, name: string) => ({ name }),
+      uniform1i: (loc: { name: string } | null, v: number) => {
+        if (!loc) return;
+        const arr = uniform1iVals.get(loc.name) ?? [];
+        arr.push(v);
+        uniform1iVals.set(loc.name, arr);
+      },
+      uniform1f: noop,
+      uniform1fv: noop,
+      uniform2f: (loc: { name: string } | null, x: number, y: number) => {
+        if (!loc) return;
+        const arr = uniform2fVals.get(loc.name) ?? [];
+        arr.push([x, y]);
+        uniform2fVals.set(loc.name, arr);
+      },
+      uniform3f: noop,
+      uniform4fv: noop,
+      uniformMatrix3fv: noop,
+      uniformMatrix4fv: noop,
+      viewport: (_x: number, _y: number, w: number, h: number) => {
+        viewports.push([w, h]);
+      },
+      enable: noop,
+      disable: noop,
+      cullFace: noop,
+      frontFace: noop,
+      colorMask: noop,
+      depthMask: noop,
+      blendFunc: noop,
+      polygonOffset: noop,
+      clearColor: noop,
+      clear: noop,
+      drawArrays: noop,
+      drawArraysInstanced: noop,
+      drawElements: noop,
+    };
+    const canvas = {
+      width: 960,
+      height: 540,
+      getContext: () => gl,
+    } as unknown as HTMLCanvasElement;
+
+    const renderer = createAetherRenderer();
+    renderer.init(canvas, makeMeshMap());
+
+    // Resize up to 4K -> clamped to 2560x1440 scene FBO, half-res bloom/refl capped at 960x540
+    texSizes.length = 0;
+    renderer.resize?.(3840, 2160);
+    expect(texSizes.filter(([w, h]) => w === 2560 && h === 1440).length).toBe(3); // sceneColor, sceneBloom, sceneDepth
+    expect(texSizes.filter(([w, h]) => w === 960 && h === 540).length).toBe(4); // reflColor, reflDepth, bloomA, bloomB
+
+    // Render with 10 segments (clamped to MAX_FLOOR_SEGMENTS = 8) at 2K
+    viewports.length = 0;
+    const frame2k = makeSampleFrame(false);
+    frame2k.arena.segments = Array.from({ length: 10 }, (_, i) => ({
+      x: 0,
+      z: 24 - i * 6,
+      hw: 3.5,
+      hd: 4.0,
+    }));
+    renderer.render(frame2k);
+
+    expect(uniform1iVals.get('uSegCount')?.at(-1)).toBe(8);
+    expect(viewports).toContainEqual([2560, 1440]);
+    expect(viewports).toContainEqual([960, 540]);
+    const invRes = uniform2fVals.get('uInvRes')?.at(-1);
+    expect(invRes?.[0]).toBeCloseTo(1 / 2560, 7);
+    expect(invRes?.[1]).toBeCloseTo(1 / 1440, 7);
+    // Floor uRes uses full backing 2560x1440, while vector HUD uRes stays logical 960x540
+    const resVals = uniform2fVals.get('uRes') ?? [];
+    expect(resVals).toContainEqual([2560, 1440]);
+    expect(resVals).toContainEqual([960, 540]);
+
+    // Auto-detect canvas shrink back to 960x540 (e.g. Snap F9)
+    texSizes.length = 0;
+    (canvas as { width: number; height: number }).width = 1920;
+    (canvas as { width: number; height: number }).height = 1080;
+    renderer.render(frame2k);
+    expect(texSizes.filter(([w, h]) => w === 1920 && h === 1080).length).toBe(3);
+    // bloom/refl remained 960x540 -> no unnecessary half-res reallocation!
+    expect(texSizes.filter(([w, h]) => w === 960 && h === 540).length).toBe(0);
 
     renderer.dispose?.();
   });

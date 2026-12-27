@@ -30,7 +30,10 @@ import {
   uploadTexture2D,
 } from '@playnewgame/proc-kit/tex-baker';
 import {
+  MAX_FLOOR_SEGMENTS,
   MAX_POINT_LIGHTS,
+  RESOLUTION_HEIGHT,
+  RESOLUTION_WIDTH,
   type AetherMeshId,
   type AetherRenderFrame,
   type AetherRenderer,
@@ -89,11 +92,16 @@ export type {
   AetherSlashArc,
   AetherTelegraph,
   AetherWorldBar,
+  FloorSegment,
   MeshData,
 } from '../types';
 
 const SHADOW_SIZE = 1024;
 const MAX_PARTICLES = 512;
+const MAX_RENDER_WIDTH = 2560;
+const MAX_RENDER_HEIGHT = 1440;
+const MAX_HALF_WIDTH = 960;
+const MAX_HALF_HEIGHT = 540;
 
 const HAZARD_CODE: Record<HazardKind, number> = {
   lava: 0,
@@ -107,6 +115,22 @@ function clampUnit(v: number): number {
 
 function clampRange(v: number, lo: number, hi: number): number {
   return Number.isFinite(v) ? (v <= lo ? lo : v >= hi ? hi : v) : lo;
+}
+
+function clampRenderSize(w: number, h: number): [number, number] {
+  const rw = Number.isFinite(w) && w > 0 ? Math.round(w) : RESOLUTION_WIDTH;
+  const rh = Number.isFinite(h) && h > 0 ? Math.round(h) : RESOLUTION_HEIGHT;
+  return [
+    Math.max(1, Math.min(MAX_RENDER_WIDTH, rw)),
+    Math.max(1, Math.min(MAX_RENDER_HEIGHT, rh)),
+  ];
+}
+
+function computeHalfSize(w: number, h: number): [number, number] {
+  const hw = Math.max(1, Math.round(w * 0.5));
+  const hh = Math.max(1, Math.round(h * 0.5));
+  const scale = Math.min(1, MAX_HALF_WIDTH / hw, MAX_HALF_HEIGHT / hh);
+  return [Math.max(1, Math.round(hw * scale)), Math.max(1, Math.round(hh * scale))];
 }
 
 function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
@@ -216,12 +240,35 @@ function createDepthTex(gl: WebGL2RenderingContext, w: number, h: number): WebGL
   return tex;
 }
 
+function resizeColorTex(gl: WebGL2RenderingContext, tex: WebGLTexture, w: number, h: number): void {
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+}
+
+function resizeDepthTex(gl: WebGL2RenderingContext, tex: WebGLTexture, w: number, h: number): void {
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.DEPTH_COMPONENT24,
+    w,
+    h,
+    0,
+    gl.DEPTH_COMPONENT,
+    gl.UNSIGNED_INT,
+    null,
+  );
+}
+
 interface GlState {
   gl: WebGL2RenderingContext;
+  canvas: HTMLCanvasElement;
   width: number;
   height: number;
   bloomW: number;
   bloomH: number;
+  lastCanvasW: number;
+  lastCanvasH: number;
   // 9 программ пайплайна
   shadowProg: WebGLProgram;
   floorProg: WebGLProgram;
@@ -274,9 +321,12 @@ interface GlState {
   flCamEye: WebGLUniformLocation | null;
   flSunDir: WebGLUniformLocation | null;
   flRes: WebGLUniformLocation | null;
+  flCamTarget: WebGLUniformLocation | null;
+  flRuneCenter: WebGLUniformLocation | null;
   flTime: WebGLUniformLocation | null;
   flBiome: WebGLUniformLocation | null;
-  flArenaHalf: WebGLUniformLocation | null;
+  flSegCount: WebGLUniformLocation | null;
+  flSegments: WebGLUniformLocation | null;
   flRoomCleared: WebGLUniformLocation | null;
   flHazardCount: WebGLUniformLocation | null;
   flHazards: WebGLUniformLocation | null;
@@ -307,6 +357,7 @@ interface GlState {
   ptCamUp: WebGLUniformLocation | null;
   fxViewProj: WebGLUniformLocation | null;
   blStep: WebGLUniformLocation | null;
+  coInvRes: WebGLUniformLocation | null;
   coBiome: WebGLUniformLocation | null;
   coHitFlash: WebGLUniformLocation | null;
   coHealFlash: WebGLUniformLocation | null;
@@ -333,6 +384,7 @@ export function createAetherRenderer(): AetherRenderer {
   const lightEyeVec = vec3();
   const lightPosRadBuf = new Float32Array(MAX_POINT_LIGHTS * 4);
   const lightColIntBuf = new Float32Array(MAX_POINT_LIGHTS * 4);
+  const segRectsBuf = new Float32Array(MAX_FLOOR_SEGMENTS * 4);
   const hazardRectsBuf = new Float32Array(MAX_HAZARDS * 4);
   const hazardKindsBuf = new Float32Array(MAX_HAZARDS);
   const particleInstBuf = new Float32Array(MAX_PARTICLES * PARTICLE_INST_FLOATS);
@@ -387,6 +439,28 @@ export function createAetherRenderer(): AetherRenderer {
     state = null;
   };
 
+  const resizeTargets = (s: GlState, rawW: number, rawH: number): void => {
+    const [nw, nh] = clampRenderSize(rawW, rawH);
+    if (nw === s.width && nh === s.height) return;
+    const [bw, bh] = computeHalfSize(nw, nh);
+    const { gl } = s;
+    gl.activeTexture(gl.TEXTURE0);
+    resizeColorTex(gl, s.sceneColorTex, nw, nh);
+    resizeColorTex(gl, s.sceneBloomTex, nw, nh);
+    resizeDepthTex(gl, s.sceneDepthTex, nw, nh);
+    if (bw !== s.bloomW || bh !== s.bloomH) {
+      resizeColorTex(gl, s.reflColorTex, bw, bh);
+      resizeDepthTex(gl, s.reflDepthTex, bw, bh);
+      resizeColorTex(gl, s.bloomTexA, bw, bh);
+      resizeColorTex(gl, s.bloomTexB, bw, bh);
+      s.bloomW = bw;
+      s.bloomH = bh;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    s.width = nw;
+    s.height = nh;
+  };
+
   return {
     init(canvas: HTMLCanvasElement, initialMeshes: Record<AetherMeshId, MeshData>): void {
       dispose();
@@ -401,10 +475,11 @@ export function createAetherRenderer(): AetherRenderer {
         throw new Error('WebGL2 context is required for Aether Spire');
       }
 
-      const width = canvas.width || 960;
-      const height = canvas.height || 540;
-      const bloomW = Math.max(1, width >> 1);
-      const bloomH = Math.max(1, height >> 1);
+      const [width, height] = clampRenderSize(
+        canvas.width || RESOLUTION_WIDTH,
+        canvas.height || RESOLUTION_HEIGHT,
+      );
+      const [bloomW, bloomH] = computeHalfSize(width, height);
 
       const shadowProg = linkProgram(gl, SHADOW_VERT, SHADOW_FRAG);
       const floorProg = linkProgram(gl, FLOOR_VERT, FLOOR_FRAG);
@@ -641,10 +716,13 @@ export function createAetherRenderer(): AetherRenderer {
 
       state = {
         gl,
+        canvas,
         width,
         height,
         bloomW,
         bloomH,
+        lastCanvasW: canvas.width,
+        lastCanvasH: canvas.height,
         shadowProg,
         floorProg,
         meshProg,
@@ -692,9 +770,12 @@ export function createAetherRenderer(): AetherRenderer {
         flCamEye: gl.getUniformLocation(floorProg, 'uCamEye'),
         flSunDir: gl.getUniformLocation(floorProg, 'uSunDir'),
         flRes: gl.getUniformLocation(floorProg, 'uRes'),
+        flCamTarget: gl.getUniformLocation(floorProg, 'uCamTarget'),
+        flRuneCenter: gl.getUniformLocation(floorProg, 'uRuneCenter'),
         flTime: gl.getUniformLocation(floorProg, 'uTime'),
         flBiome: gl.getUniformLocation(floorProg, 'uBiome'),
-        flArenaHalf: gl.getUniformLocation(floorProg, 'uArenaHalf'),
+        flSegCount: gl.getUniformLocation(floorProg, 'uSegCount'),
+        flSegments: gl.getUniformLocation(floorProg, 'uSegments[0]'),
         flRoomCleared: gl.getUniformLocation(floorProg, 'uRoomCleared'),
         flHazardCount: gl.getUniformLocation(floorProg, 'uHazardCount'),
         flHazards: gl.getUniformLocation(floorProg, 'uHazards[0]'),
@@ -725,6 +806,7 @@ export function createAetherRenderer(): AetherRenderer {
         ptCamUp: gl.getUniformLocation(particleProg, 'uCamUp'),
         fxViewProj: gl.getUniformLocation(fxProg, 'uViewProj'),
         blStep: gl.getUniformLocation(blurProg, 'uStep'),
+        coInvRes: gl.getUniformLocation(compositeProg, 'uInvRes'),
         coBiome: gl.getUniformLocation(compositeProg, 'uBiome'),
         coHitFlash: gl.getUniformLocation(compositeProg, 'uHitFlash'),
         coHealFlash: gl.getUniformLocation(compositeProg, 'uHealFlash'),
@@ -734,9 +816,23 @@ export function createAetherRenderer(): AetherRenderer {
       };
     },
 
+    resize(width: number, height: number): void {
+      if (!state) return;
+      resizeTargets(state, width, height);
+      state.lastCanvasW = state.canvas.width;
+      state.lastCanvasH = state.canvas.height;
+    },
+
     render(frame: AetherRenderFrame): void {
       if (!state) return;
       const s = state;
+      if (s.canvas.width !== s.lastCanvasW || s.canvas.height !== s.lastCanvasH) {
+        s.lastCanvasW = s.canvas.width;
+        s.lastCanvasH = s.canvas.height;
+        if (s.canvas.width > 0 && s.canvas.height > 0) {
+          resizeTargets(s, s.canvas.width, s.canvas.height);
+        }
+      }
       const { gl, width, height, bloomW, bloomH } = s;
       const { camera, arena, instances, lights } = frame;
 
@@ -773,6 +869,28 @@ export function createAetherRenderer(): AetherRenderer {
         lightColIntBuf[o + 2] = l.b;
         lightColIntBuf[o + 3] = l.intensity;
       }
+
+      // Упаковка соединённых сегментов пола проходной локации (1..8, fallback на halfW/halfD)
+      const segs = arena.segments;
+      let segCount = segs && segs.length > 0 ? Math.min(segs.length, MAX_FLOOR_SEGMENTS) : 0;
+      if (segCount > 0) {
+        for (let i = 0; i < segCount; i++) {
+          const sg = segs[i];
+          const o = i * 4;
+          segRectsBuf[o] = sg.x;
+          segRectsBuf[o + 1] = sg.z;
+          segRectsBuf[o + 2] = sg.hw;
+          segRectsBuf[o + 3] = sg.hd;
+        }
+      } else {
+        segCount = 1;
+        segRectsBuf[0] = 0;
+        segRectsBuf[1] = 0;
+        segRectsBuf[2] = arena.halfW;
+        segRectsBuf[3] = arena.halfD;
+      }
+      const runeCx = arena.runeCenter ? arena.runeCenter[0] : 0;
+      const runeCz = arena.runeCenter ? arena.runeCenter[1] : 0;
 
       // Упаковка опасных зон пола (лава / вода / эфирный разлом)
       const hazardCount = Math.min(arena.hazards.length, MAX_HAZARDS);
@@ -927,9 +1045,12 @@ export function createAetherRenderer(): AetherRenderer {
       gl.uniform3f(s.flCamEye, camera.eye[0], camera.eye[1], camera.eye[2]);
       gl.uniform3f(s.flSunDir, sunVec[0], sunVec[1], sunVec[2]);
       gl.uniform2f(s.flRes, width, height);
+      gl.uniform2f(s.flCamTarget, camera.target[0], camera.target[2]);
+      gl.uniform2f(s.flRuneCenter, runeCx, runeCz);
       gl.uniform1f(s.flTime, frame.elapsedTime);
       gl.uniform1i(s.flBiome, arena.biome);
-      gl.uniform2f(s.flArenaHalf, arena.halfW, arena.halfD);
+      gl.uniform1i(s.flSegCount, segCount);
+      gl.uniform4fv(s.flSegments, segRectsBuf);
       gl.uniform1f(s.flRoomCleared, arena.roomCleared ? 1 : 0);
       gl.uniform1i(s.flHazardCount, hazardCount);
       if (hazardCount > 0) {
@@ -1042,6 +1163,7 @@ export function createAetherRenderer(): AetherRenderer {
       gl.bindTexture(gl.TEXTURE_2D, s.sceneColorTex);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, s.bloomTexB);
+      gl.uniform2f(s.coInvRes, 1 / width, 1 / height);
       gl.uniform1i(s.coBiome, arena.biome);
       gl.uniform1f(s.coHitFlash, clampUnit(frame.hud.hitFlash));
       gl.uniform1f(s.coHealFlash, clampUnit(frame.hud.healFlash));
@@ -1055,15 +1177,16 @@ export function createAetherRenderer(): AetherRenderer {
 
       // ---------------------------------------------------------------
       // ПРОХОД 5: Чёткий векторный HUD, мировые бары и 3 карточки реликвий
+      // Логическая сетка всегда 960×540, растеризация в полный viewport (до 2560×1440) -> идеально резкий текст!
       // ---------------------------------------------------------------
-      buildAetherHud(hudBatch, frame, viewProjMat, width, height);
+      buildAetherHud(hudBatch, frame, viewProjMat, RESOLUTION_WIDTH, RESOLUTION_HEIGHT);
       if (hudBatch.vertexCount > 0) {
         const byteLen = hudBatch.vertexCount * HUD_STRIDE_FLOATS * 4;
         const view = hudBatch.data.subarray(0, hudBatch.vertexCount * HUD_STRIDE_FLOATS);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.useProgram(s.hudProg);
-        gl.uniform2f(s.hudRes, width, height);
+        gl.uniform2f(s.hudRes, RESOLUTION_WIDTH, RESOLUTION_HEIGHT);
         gl.bindVertexArray(s.hudVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, s.hudVbo);
         if (byteLen > s.hudCapBytes) {

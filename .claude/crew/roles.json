@@ -124,6 +124,7 @@
         "games/solar-cantilever/src/render",
         "games/jade-serpent/src/render",
         "games/horizon-drift/src/render",
+        "games/aether-spire/src/render",
         "docs/proc"
       ],
       "mcp": [],
@@ -147,7 +148,8 @@
       "zones": [
         "games/solar-cantilever",
         "games/horizon-drift",
-        "games/vesper-ward"
+        "games/vesper-ward",
+        "games/aether-spire"
       ],
       "mcp": [],
       "prompt": [

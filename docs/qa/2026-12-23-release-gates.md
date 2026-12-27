@@ -1,4 +1,4 @@
-# Итоговый QA-отчёт релиза PlayNewGame (витрина из 7 игр + флагман Aether Spire, #45)
+# Итоговый QA-отчёт релиза PlayNewGame (витрина из 7 игр + флагман Aether Spire, #45 / #48)
 
 - **Дата:** 2026-12-27
 - **Роль:** `player`
@@ -7,7 +7,7 @@
 
 | Картридж | Итого | Лимит | Пиксели (PNG/IDAT) | Сейв (`pnGm` + Base64 / raw) | Движок JS | CRC32 / DOMParser / Quine / Touch |
 |---|---:|---:|---:|---:|---:|---|
-| `showcase/aether-spire.png` *(ФЛАГМАН, 3D Action-Roguelike)* | **505.85 КБ** (517,987 Б) | ≤ 550 КБ | 349.56 КБ (69.1%) | 0.47 КБ (raw 307 Б, `deflate-raw`) | 155.59 КБ | PASS (9/9 validate + `#png-menu` + 3-gen Quine + Touch `custom` стик/ATK/CAST/DASH) |
+| `showcase/aether-spire.png` *(ФЛАГМАН, 3D Action-Roguelike)* | **510.60 КБ** (522,856 Б) | ≤ 550 КБ | 349.63 КБ (68.5%) | 0.47 КБ (raw 307 Б, `deflate-raw`) | 160.27 КБ | PASS (9/9 validate + `#png-menu` + 3-gen Quine + Touch `custom` стик/ATK/CAST/DASH) |
 | `showcase/lamplight-pursuit.png` | **260.84 КБ** (267,097 Б) | ≤ 350 КБ (жёсткий 550 КБ) | 156.79 КБ (60.1%) | 1.16 КБ (raw 893 Б, `deflate-raw`) | 102.66 КБ | PASS (9/9 validate + `#png-menu` + 3-gen Quine + Touch `platformer`) |
 | `showcase/solar-cantilever.png` *(5 уровней)* | **268.29 КБ** (274,730 Б) | ≤ 400 КБ (жёсткий 550 КБ) | 142.48 КБ (53.1%) | 0.62 КБ (raw 609 Б, `deflate-raw`) | 124.97 КБ | PASS (9/9 validate + `#png-menu` + 3-gen Quine + Touch `orbit`) |
 | `showcase/jade-serpent.png` *(12 уровней)* | **304.51 КБ** (311,818 Б) | ≤ 320 КБ (жёсткий 550 КБ) | 203.87 КБ (67.0%) | 0.41 КБ (raw 244 Б, `deflate-raw`) | 100.00 КБ | PASS (9/9 validate + `#png-menu` + 3-gen Quine + Touch `custom`) |
@@ -27,4 +27,4 @@
   - `mobile-landscape` (`844×390`, `hasTouch: true`, 8/8): `mobile-touch.spec.ts` на всех 7 витринных играх + мобильный `web-player` без горизонтального переполнения.
   - `mobile-portrait` (`390×844`, `hasTouch: true`, 8/8): те же 8 мобильных гейтов в портретной ориентации.
 - `crew scan-secrets`: PASS (0 секретов).
-- Визуальная проверка: `showcase/aether-spire.png` и `sandbox/player/shots/web-player-aether.png` (живой 3D Aether Spire в sandbox iframe + полноширинная флагманская карточка + симметричная 3×2 сетка остальных 6 игр + X-Ray `505.85 KB` + AI Prompt Builder) просмотрены глазами.
+- Визуальная проверка: `showcase/aether-spire.png` (пересобран в #48 после #46/#47: тёмное освещение и планарные отражения) и `sandbox/player/shots/web-player-aether.png` (живой 3D Aether Spire в sandbox iframe + полноширинная флагманская карточка + симметричная 3×2 сетка остальных 6 игр + X-Ray `510.60 KB` + AI Prompt Builder) просмотрены глазами.

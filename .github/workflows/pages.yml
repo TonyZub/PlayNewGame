@@ -38,12 +38,14 @@ jobs:
 
       - name: Build and validate showcase cartridges
         run: |
+          npm run build:cartridge -- aether-spire
           npm run build:cartridge -- lamplight-pursuit
           npm run build:cartridge -- solar-cantilever
           npm run build:cartridge -- jade-serpent
           npm run build:cartridge -- horizon-drift
           npm run build:cartridge -- chroma-snake
           npm run build:cartridge -- vesper-ward
+          npm run validate -- dist/cartridges/aether-spire.png
           npm run validate -- dist/cartridges/lamplight-pursuit.png
           npm run validate -- dist/cartridges/solar-cantilever.png
           npm run validate -- dist/cartridges/jade-serpent.png
@@ -51,6 +53,7 @@ jobs:
           npm run validate -- dist/cartridges/chroma-snake.png
           npm run validate -- dist/cartridges/vesper-ward.png
           mkdir -p showcase
+          cp dist/cartridges/aether-spire.png showcase/aether-spire.png
           cp dist/cartridges/lamplight-pursuit.png showcase/lamplight-pursuit.png
           cp dist/cartridges/solar-cantilever.png showcase/solar-cantilever.png
           cp dist/cartridges/jade-serpent.png showcase/jade-serpent.png

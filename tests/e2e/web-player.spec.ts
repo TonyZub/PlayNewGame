@@ -7,6 +7,7 @@ import path from 'node:path';
 
 const REPO_ROOT = process.cwd();
 const PLAYER_DIST_DIR = path.resolve(REPO_ROOT, 'packages/web-player/dist');
+const AETHER_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/aether-spire.png');
 const LAMPLIGHT_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/lamplight-pursuit.png');
 const SOLAR_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/solar-cantilever.png');
 const JADE_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'showcase/jade-serpent.png');
@@ -77,6 +78,7 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
 
   test.beforeAll(async () => {
     for (const filePath of [
+      AETHER_CARTRIDGE_PATH,
       LAMPLIGHT_CARTRIDGE_PATH,
       SOLAR_CARTRIDGE_PATH,
       JADE_CARTRIDGE_PATH,
@@ -169,34 +171,38 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       await expect(langToggle).toBeVisible();
       await expect(langToggle).toHaveAttribute('data-locale', 'en');
 
-      // 1. В галерее присутствуют все 6 витринных картриджей с загруженными PNG-превью 960×540
-      for (const id of [
+      // 1. В галерее присутствуют все 7 витринных картриджей (Aether Spire — первой, флагманской карточкой)
+      const expectedIds = [
+        'aether-spire',
         'lamplight-pursuit',
         'solar-cantilever',
         'jade-serpent',
         'horizon-drift',
         'chroma-snake',
         'vesper-ward',
-      ]) {
+      ];
+      for (const id of expectedIds) {
         await expect(page.locator(`[data-gallery-card="${id}"]`)).toBeVisible();
       }
+      const renderedCardIds = await page
+        .locator('[data-gallery-card]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-gallery-card')));
+      expect(renderedCardIds).toEqual(expectedIds);
+      await expect(page.locator('[data-gallery-card="aether-spire"]')).toContainText(/FLAGSHIP/i);
       await expect(page.locator('[data-gallery-card="chroma-snake"]')).toContainText(
         /external AI|внешним ИИ/i,
       );
       await expect(page.locator('[data-gallery-card="vesper-ward"]')).toContainText(
         /3D corridor FPS|3D коридорный FPS/i,
       );
-      await expect(page.locator('[data-gallery-card="vesper-ward"]')).toContainText(
-        /external AI|внешним ИИ/i,
-      );
 
       const thumbWidths = await page
         .locator('.gallery-thumb')
         .evaluateAll((imgs) => imgs.map((img) => (img as HTMLImageElement).naturalWidth));
-      expect(thumbWidths).toEqual([960, 960, 960, 960, 960, 960]);
+      expect(thumbWidths).toEqual([960, 960, 960, 960, 960, 960, 960]);
 
-      // 2. Запускаем Chroma Snake из галереи → «оживающая фотография» → sandbox iframe + X-Ray
-      await page.locator('[data-gallery-launch="chroma-snake"]').click();
+      // 2. Запускаем Vesper Ward из галереи → «оживающая фотография» → sandbox iframe + X-Ray
+      await page.locator('[data-gallery-launch="vesper-ward"]').click();
 
       const stage = page.locator('[data-player-stage]');
       await expect(stage).toHaveAttribute('data-stage-state', 'live', { timeout: 10_000 });
@@ -227,16 +233,16 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       await expect(page.locator('[data-xray-status="ok"]')).toContainText(
         /Polyglot compatibility verified|Полиглот-совместимость проверена/,
       );
-      await expect(page.locator('[data-xray-status="ok"]')).toContainText('chroma-snake.png');
+      await expect(page.locator('[data-xray-status="ok"]')).toContainText('vesper-ward.png');
       await expect(page.locator('[data-xray-budget-bar]')).toBeVisible();
 
-      const chromaChunks = await page
+      const vesperChunks = await page
         .locator('[data-chunk-type]')
         .evaluateAll((els) => els.map((el) => el.getAttribute('data-chunk-type')));
-      expect(chromaChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
+      expect(vesperChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
 
-      // 3. Загружаем Vesper Ward через выбор файла (как Drag & Drop с диска)
-      await page.locator('[data-file-input]').setInputFiles(VESPER_CARTRIDGE_PATH);
+      // 3. Загружаем флагман Aether Spire через выбор файла (как Drag & Drop с диска)
+      await page.locator('[data-file-input]').setInputFiles(AETHER_CARTRIDGE_PATH);
       await expect(stage).toHaveAttribute('data-stage-state', 'live', { timeout: 10_000 });
       await expect(frame.locator('html')).toHaveAttribute('data-png-ready', '1', {
         timeout: 10_000,
@@ -246,12 +252,12 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       await frame.locator('#png-play[data-png-play]').click();
       await expect(frame.locator('#png-menu')).toBeHidden();
       await expect(frame.locator('html')).toHaveAttribute('data-png-paused', '0');
-      await expect(page.locator('[data-xray-status="ok"]')).toContainText('vesper-ward.png');
+      await expect(page.locator('[data-xray-status="ok"]')).toContainText('aether-spire.png');
 
-      const vesperChunks = await page
+      const aetherChunks = await page
         .locator('[data-chunk-type]')
         .evaluateAll((els) => els.map((el) => el.getAttribute('data-chunk-type')));
-      expect(vesperChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
+      expect(aetherChunks).toEqual(['IHDR', 'IDAT', 'pnGm', 'IEND', 'POLYGLOT_TAIL']);
 
       // Даём 3D-сцене отрисовать несколько кадров перед снимком витрины
       await frame.locator('#png-canvas').evaluate(async () => {
@@ -317,7 +323,7 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
         page.waitForEvent('download'),
         page.locator('[data-xray-download]').click(),
       ]);
-      expect(download.suggestedFilename()).toBe('vesper-ward.png');
+      expect(download.suggestedFilename()).toBe('aether-spire.png');
 
       const xrayPanel = page.locator('[data-xray-panel]');
       await expect(xrayPanel).toHaveAttribute('data-collapsed', 'false');

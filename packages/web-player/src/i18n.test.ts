@@ -47,8 +47,9 @@ describe('i18n (EN / RU)', () => {
     expect(savedRu.getItem(LOCALE_STORAGE_KEY)).toBe('en');
   });
 
-  it('содержит полные словари EN и RU для всего UI и всех 6 витринных игр', () => {
+  it('содержит полные словари EN и RU для всего UI и всех 7 витринных игр', () => {
     const showcaseIds = [
+      'aether-spire',
       'lamplight-pursuit',
       'solar-cantilever',
       'jade-serpent',

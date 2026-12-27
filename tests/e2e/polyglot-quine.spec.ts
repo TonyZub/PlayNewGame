@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 const REPO_ROOT = process.cwd();
 const DEFAULT_TEST_CARTRIDGE_PATH = path.resolve(REPO_ROOT, 'dist/cartridges/test.png');
 const SHOWCASE_CARTRIDGE_PATHS = [
+  path.resolve(REPO_ROOT, 'showcase/aether-spire.png'),
   path.resolve(REPO_ROOT, 'showcase/lamplight-pursuit.png'),
   path.resolve(REPO_ROOT, 'showcase/solar-cantilever.png'),
   path.resolve(REPO_ROOT, 'showcase/jade-serpent.png'),
@@ -16,6 +17,7 @@ const SHOWCASE_CARTRIDGE_PATHS = [
   path.resolve(REPO_ROOT, 'showcase/vesper-ward.png'),
 ];
 const SHOWCASE_BUDGET_BYTES: Record<string, number> = {
+  'aether-spire.png': 550 * 1024,
   'lamplight-pursuit.png': 350 * 1024,
   'solar-cantilever.png': 400 * 1024,
   'jade-serpent.png': 320 * 1024,

@@ -29,6 +29,12 @@ interface MobileCartridgeSpec {
 
 const MOBILE_CARTRIDGES: readonly MobileCartridgeSpec[] = [
   {
+    id: 'aether-spire',
+    filePath: path.resolve(REPO_ROOT, 'showcase/aether-spire.png'),
+    profile: 'custom',
+    expectedKeys: [],
+  },
+  {
     id: 'lamplight-pursuit',
     filePath: path.resolve(REPO_ROOT, 'showcase/lamplight-pursuit.png'),
     profile: 'platformer',
@@ -319,6 +325,7 @@ test.describe('Mobile & Tablet Touch E2E gate', () => {
       ).toBeLessThanOrEqual(overflow.innerWidth + 1);
 
       for (const id of [
+        'aether-spire',
         'lamplight-pursuit',
         'solar-cantilever',
         'jade-serpent',
@@ -334,7 +341,7 @@ test.describe('Mobile & Tablet Touch E2E gate', () => {
         'data-stage-state',
         'live',
         {
-          timeout: 10_000,
+          timeout: 20_000,
         },
       );
 

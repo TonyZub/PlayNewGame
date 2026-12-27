@@ -19,6 +19,7 @@ interface CartridgeCatalogEntry {
 }
 
 const SHOWCASE_ORDER = [
+  'aether-spire',
   'lamplight-pursuit',
   'solar-cantilever',
   'jade-serpent',
@@ -28,6 +29,10 @@ const SHOWCASE_ORDER = [
 ];
 
 const KNOWN_TITLES: Record<string, { title: string; subtitle: string }> = {
+  'aether-spire': {
+    title: 'Aether Spire',
+    subtitle: 'Флагман · Изометрический 3D action-roguelike · 3 биома, 3 босса и 16 реликвий',
+  },
   'lamplight-pursuit': {
     title: 'Lamplight Pursuit',
     subtitle: '2D стелс-погоня · кьяроскуро-свет и 2D-навигация',

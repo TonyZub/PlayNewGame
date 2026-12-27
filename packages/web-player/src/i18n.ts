@@ -39,6 +39,7 @@ export interface I18nStrings {
   readonly galleryLaunchTitle: (title: string) => string;
   readonly galleryDownload: string;
   readonly galleryDownloadTitle: string;
+  readonly flagshipBadge: string;
   readonly defaultGameSubtitle: string;
   readonly gameSubtitles: Readonly<Record<string, string>>;
   readonly xrayAria: string;
@@ -121,8 +122,11 @@ export const MESSAGES: Readonly<Record<Locale, I18nStrings>> = {
     galleryLaunchTitle: (title) => `Launch ${title}`,
     galleryDownload: 'Download .png',
     galleryDownloadTitle: 'Download .png and rename to .html to play offline',
+    flagshipBadge: 'FLAGSHIP',
     defaultGameSubtitle: 'PlayNewGame PNG/HTML polyglot cartridge',
     gameSubtitles: {
+      'aether-spire':
+        'Flagship · Isometric 3D action-roguelike · 3 biomes, 3 multi-phase bosses & 16 relics',
       'lamplight-pursuit': '2D stealth chase · chiaroscuro lantern & 2D platformer AI',
       'solar-cantilever': '3D physics diorama · balancing cantilever & 5 levels',
       'jade-serpent': '2D temple spline shooter · 12 temples, combos & special orbs',
@@ -223,8 +227,11 @@ export const MESSAGES: Readonly<Record<Locale, I18nStrings>> = {
     galleryLaunchTitle: (title) => `Запустить ${title}`,
     galleryDownload: 'Скачать .png',
     galleryDownloadTitle: 'Скачайте .png и переименуйте в .html для офлайн-запуска',
+    flagshipBadge: 'ФЛАГМАН',
     defaultGameSubtitle: 'PNG/HTML полиглот-картридж PlayNewGame',
     gameSubtitles: {
+      'aether-spire':
+        'Флагман · Изометрический 3D action-roguelike · 3 биома, 3 босса и 16 реликвий',
       'lamplight-pursuit': '2D стелс-погоня · кьяроскуро-свет и 2D-навигация',
       'solar-cantilever': '3D физическая диорама · баланс консоли и 5 уровней',
       'jade-serpent': '2D храмовый шутер по сплайну · 12 храмов, комбо и спецшары',

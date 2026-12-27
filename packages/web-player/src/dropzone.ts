@@ -444,6 +444,9 @@ export function renderGallery(options: GalleryRenderOptions): void {
     const card = document.createElement('article');
     card.className = 'gallery-card';
     card.setAttribute('data-gallery-card', item.id);
+    if (item.id === 'aether-spire') {
+      card.classList.add('is-featured');
+    }
     if (activeFileName === item.fileName) {
       card.classList.add('is-active');
     }
@@ -471,6 +474,13 @@ export function renderGallery(options: GalleryRenderOptions): void {
 
     const info = document.createElement('div');
     info.className = 'gallery-info';
+
+    if (item.id === 'aether-spire') {
+      const flagshipTag = document.createElement('span');
+      flagshipTag.className = 'gallery-flagship-tag';
+      flagshipTag.textContent = m.flagshipBadge;
+      info.append(flagshipTag);
+    }
 
     const title = document.createElement('h3');
     title.className = 'gallery-title';

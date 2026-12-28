@@ -15,6 +15,7 @@ import {
   type GalleryCartridge,
   type StageState,
 } from './dropzone';
+import { FullscreenController } from './fullscreen';
 import {
   applyDocumentLocale,
   detectInitialLocale,
@@ -138,7 +139,19 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
   const dragHintPill = createEl('div', 'drag-hint-pill');
   dragHint.append(dragHintPill);
 
-  stageFrame.append(sandboxContainer, photoImg, scanCanvas, dropOverlay, errorOverlay, dragHint);
+  const fsExitBtn = createEl('button', 'stage-fs-exit');
+  fsExitBtn.type = 'button';
+  fsExitBtn.setAttribute('data-stage-fullscreen-exit', '');
+
+  stageFrame.append(
+    sandboxContainer,
+    photoImg,
+    scanCanvas,
+    dropOverlay,
+    errorOverlay,
+    dragHint,
+    fsExitBtn,
+  );
 
   // Нижняя панель управления сценой
   const toolbar = createEl('div', 'stage-toolbar');
@@ -150,6 +163,13 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
   stageMeta.append(stagePill, stageFileName);
 
   const stageActions = createEl('div', 'stage-actions');
+  const fullscreenBtn = createEl('button', 'btn btn-ghost');
+  fullscreenBtn.id = 'fullscreen-btn';
+  fullscreenBtn.type = 'button';
+  fullscreenBtn.disabled = true;
+  fullscreenBtn.setAttribute('data-stage-fullscreen', '');
+  fullscreenBtn.setAttribute('aria-pressed', 'false');
+
   const reloadBtn = createEl('button', 'btn btn-ghost');
   reloadBtn.type = 'button';
   reloadBtn.disabled = true;
@@ -160,7 +180,7 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
   downloadBtn.disabled = true;
   downloadBtn.setAttribute('data-stage-download', '');
 
-  stageActions.append(reloadBtn, downloadBtn);
+  stageActions.append(fullscreenBtn, reloadBtn, downloadBtn);
   toolbar.append(stageMeta, stageActions);
 
   // Галерея картриджей
@@ -199,6 +219,33 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
 
   // Контроллеры
   const sandboxHost = new SandboxHost(sandboxContainer);
+
+  const updateFullscreenLabels = (active: boolean): void => {
+    const m = getMessages(locale);
+    fullscreenBtn.textContent = active ? m.fullscreenExit : m.fullscreenEnter;
+    fullscreenBtn.setAttribute('aria-pressed', String(active));
+    fullscreenBtn.setAttribute('data-fullscreen', String(active));
+    fsExitBtn.textContent = `✕ ${m.fullscreenExit}`;
+    fsExitBtn.setAttribute('aria-label', m.fullscreenExit);
+  };
+
+  const fullscreen = new FullscreenController({
+    target: stageFrame,
+    onChange: (fsState) => {
+      updateFullscreenLabels(fsState.active);
+      if (fsState.active) {
+        sandboxHost.focus();
+      }
+    },
+  });
+
+  fullscreenBtn.addEventListener('click', () => {
+    void fullscreen.toggle();
+  });
+
+  fsExitBtn.addEventListener('click', () => {
+    void fullscreen.exit();
+  });
 
   const refreshGallery = (): void => {
     renderGallery({
@@ -241,6 +288,7 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
       stageFileName.textContent = m.noFileSelected;
     }
 
+    updateFullscreenLabels(fullscreen.isActive());
     reloadBtn.textContent = m.reload;
     downloadBtn.textContent = m.downloadPng;
 
@@ -276,6 +324,9 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
   applyLocaleToUi();
 
   const showError = (message: string, fileName?: string): void => {
+    if (fullscreen.isActive()) {
+      void fullscreen.exit();
+    }
     sandboxHost.unmount();
     transition.setError();
     errorMsg.textContent = message;
@@ -291,12 +342,14 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
     try {
       const cartridge = await inspectCartridgeBytes(bytes, { fileName });
       activeCartridge = cartridge;
+      fullscreenBtn.disabled = false;
       reloadBtn.disabled = false;
       downloadBtn.disabled = false;
       xrayInspector.renderCartridge(cartridge);
       refreshGallery();
 
       if (!cartridge.parsed.engineJs) {
+        fullscreenBtn.disabled = true;
         showError(getMessages(locale).errorNoEngine, fileName);
         return;
       }
@@ -312,6 +365,7 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
       });
     } catch (err) {
       activeCartridge = null;
+      fullscreenBtn.disabled = true;
       reloadBtn.disabled = true;
       downloadBtn.disabled = true;
       xrayInspector.renderEmpty();
@@ -386,6 +440,7 @@ export function mountWebPlayer(root: HTMLElement): WebPlayerHandle {
       return locale;
     },
     destroy(): void {
+      fullscreen.destroy();
       detachDropzone();
       window.removeEventListener('dragover', onWindowDragOver);
       window.removeEventListener('drop', onWindowDrop);

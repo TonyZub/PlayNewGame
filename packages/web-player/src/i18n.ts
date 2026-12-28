@@ -29,6 +29,8 @@ export interface I18nStrings {
   readonly errorExpectedPng: (fileName: string) => string;
   readonly errorLoadFailed: (fileName: string, status: number) => string;
   readonly noFileSelected: string;
+  readonly fullscreenEnter: string;
+  readonly fullscreenExit: string;
   readonly reload: string;
   readonly downloadPng: string;
   readonly stageLabels: Readonly<Record<StageStateKey, string>>;
@@ -106,6 +108,8 @@ export const MESSAGES: Readonly<Record<Locale, I18nStrings>> = {
     errorExpectedPng: (fileName) => `Expected a .png cartridge, got "${fileName}".`,
     errorLoadFailed: (fileName, status) => `Failed to load ${fileName} (HTTP ${status})`,
     noFileSelected: 'No file selected',
+    fullscreenEnter: 'Fullscreen',
+    fullscreenExit: 'Exit fullscreen',
     reload: 'Restart',
     downloadPng: 'Download .png',
     stageLabels: {
@@ -210,6 +214,8 @@ export const MESSAGES: Readonly<Record<Locale, I18nStrings>> = {
     errorExpectedPng: (fileName) => `Ожидается .png-картридж, получен файл "${fileName}".`,
     errorLoadFailed: (fileName, status) => `Не удалось загрузить ${fileName} (HTTP ${status})`,
     noFileSelected: 'Файл не выбран',
+    fullscreenEnter: 'На весь экран',
+    fullscreenExit: 'Свернуть',
     reload: 'Перезапустить',
     downloadPng: 'Скачать .png',
     stageLabels: {

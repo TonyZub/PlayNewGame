@@ -68,6 +68,10 @@ describe('i18n (EN / RU)', () => {
       expect(enSub).not.toBe(ruSub);
     }
 
+    expect(MESSAGES.en.fullscreenEnter).toBe('Fullscreen');
+    expect(MESSAGES.en.fullscreenExit).toBe('Exit fullscreen');
+    expect(MESSAGES.ru.fullscreenEnter).toBe('На весь экран');
+    expect(MESSAGES.ru.fullscreenExit).toBe('Свернуть');
     expect(MESSAGES.en.aiSteps).toHaveLength(3);
     expect(MESSAGES.ru.aiSteps).toHaveLength(3);
     expect(MESSAGES.en.xrayCols).toHaveLength(4);

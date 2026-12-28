@@ -210,6 +210,8 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       const iframeEl = page.locator('iframe[data-sandbox-iframe]');
       await expect(iframeEl).toBeVisible();
       await expect(iframeEl).toHaveAttribute('sandbox', 'allow-scripts allow-downloads');
+      await expect(iframeEl).toHaveAttribute('allow', 'fullscreen');
+      expect(await iframeEl.evaluate((el) => (el as HTMLIFrameElement).allowFullscreen)).toBe(true);
 
       const frame = page.frameLocator('iframe[data-sandbox-iframe]');
       await expect(frame.locator('html')).toHaveAttribute('data-png-ready', '1', {
@@ -268,6 +270,60 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
         }
       });
 
+      // 3b. Проверяем кнопку #fullscreen-btn (вход в fullscreen / pseudo-fullscreen, 100vw×100vh и выход)
+      const fullscreenBtn = page.locator('#fullscreen-btn');
+      const fsExitBtn = page.locator('[data-stage-fullscreen-exit]');
+      await expect(fullscreenBtn).toBeVisible();
+      await expect(fullscreenBtn).toBeEnabled();
+      await expect(fullscreenBtn).toHaveText('Fullscreen');
+      await expect(fullscreenBtn).toHaveAttribute('aria-pressed', 'false');
+      await expect(fsExitBtn).toBeHidden();
+
+      await fullscreenBtn.click();
+      await expect(stage).toHaveAttribute('data-fullscreen', /^(native|pseudo)$/);
+      await expect(fullscreenBtn).toHaveAttribute('aria-pressed', 'true');
+      await expect(fullscreenBtn).toHaveText('Exit fullscreen');
+      await expect(fsExitBtn).toBeVisible();
+      await expect(fsExitBtn).toContainText('Exit fullscreen');
+
+      const fsMetrics = await page.evaluate(() => {
+        const stageEl = document.querySelector('[data-player-stage]');
+        const iframe = document.querySelector('iframe[data-sandbox-iframe]');
+        const stageRect = stageEl?.getBoundingClientRect();
+        const iframeRect = iframe?.getBoundingClientRect();
+        return {
+          vw: window.innerWidth,
+          vh: window.innerHeight,
+          stageW: stageRect?.width ?? 0,
+          stageH: stageRect?.height ?? 0,
+          iframeW: iframeRect?.width ?? 0,
+          iframeH: iframeRect?.height ?? 0,
+        };
+      });
+      expect(fsMetrics.stageW).toBeGreaterThanOrEqual(fsMetrics.vw - 2);
+      expect(fsMetrics.stageH).toBeGreaterThanOrEqual(fsMetrics.vh - 2);
+      expect(fsMetrics.iframeW).toBeGreaterThanOrEqual(fsMetrics.vw - 2);
+      expect(fsMetrics.iframeH).toBeGreaterThanOrEqual(fsMetrics.vh - 2);
+
+      const fsShotPath = process.env['WEB_PLAYER_FULLSCREEN_SHOT_PATH'];
+      if (fsShotPath) {
+        await frame.locator('#png-canvas').evaluate(async () => {
+          for (let i = 0; i < 4; i += 1) {
+            await new Promise<void>((r) => {
+              requestAnimationFrame(() => r());
+            });
+          }
+        });
+        fs.mkdirSync(path.dirname(fsShotPath), { recursive: true });
+        await page.screenshot({ path: fsShotPath });
+      }
+
+      await fsExitBtn.click();
+      await expect(stage).not.toHaveAttribute('data-fullscreen', /.+/);
+      await expect(fullscreenBtn).toHaveAttribute('aria-pressed', 'false');
+      await expect(fullscreenBtn).toHaveText('Fullscreen');
+      await expect(fsExitBtn).toBeHidden();
+
       // 4. Проверяем блок AI Cartridge Builder и кнопку #copy-ai-prompt (на EN)
       const aiSection = page.locator('[data-ai-prompt-section]');
       await expect(aiSection).toBeVisible();
@@ -309,6 +365,12 @@ test.describe('@playnewgame/web-player showcase E2E', () => {
       await langToggle.click();
       await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
       await expect(langToggle).toHaveAttribute('data-locale', 'ru');
+      await expect(fullscreenBtn).toHaveText('На весь экран');
+      await fullscreenBtn.click();
+      await expect(fullscreenBtn).toHaveText('Свернуть');
+      await expect(fsExitBtn).toContainText('Свернуть');
+      await fsExitBtn.click();
+      await expect(fullscreenBtn).toHaveText('На весь экран');
       await expect(page.locator('[data-xray-status="ok"]')).toContainText(
         'Полиглот-совместимость проверена',
       );

@@ -166,6 +166,8 @@ export class SandboxHost {
     const iframe = document.createElement('iframe');
     iframe.className = 'sandbox-iframe';
     iframe.setAttribute('sandbox', SANDBOX_ATTRIBUTES);
+    iframe.setAttribute('allow', 'fullscreen');
+    iframe.allowFullscreen = true;
     iframe.setAttribute('referrerpolicy', 'no-referrer');
     iframe.setAttribute('data-sandbox-iframe', '');
     iframe.title = `PlayNewGame Sandbox: ${cartridge.fileName}`;

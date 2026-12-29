@@ -1,134 +1,134 @@
 # PlayNewGame (`.png` → Playable Game)
 
-> **Целая WebGL2-игра с процедурным звуком, физикой и квиксейвом — внутри одного стандартного `.png`-файла.**
+> **A complete WebGL2 game with procedural audio, physics, and deterministic quicksave — packed inside a single standard `.png` image.**
 
-Картинки ниже — не обложки и не скриншоты. Это **настоящие автономные картриджи PlayNewGame**: каждый файл валидно открывается как обычное изображение `.png`, запускается прямо в браузере в **[веб-плеере playnewgame.dev](https://playnewgame.dev/)**, а если скачать картинку, переименовать её в `.html` и открыть локально без интернета — игра оживёт ровно с изображённого стоп-кадра.
+The images below are neither mockups nor static screenshots. Every picture is a **self-contained, playable PlayNewGame cartridge**: each file opens normally in any image viewer, comes alive instantly in the **[playnewgame.dev Web Player](https://playnewgame.dev/)**, and if you download the `.png`, rename it to `.html`, and open it offline (`file://`), the game boots live from the exact freeze-frame shown in the image.
 
-Нажмите **`F9`** (или кнопку **Snap**) в любой момент игры — и картридж пересоберёт сам себя (**Quine**), скачав новый `.png` с текущим кадром и полным детерминированным слепком состояния мира.
+Press **`F9`** (or click **Snap**) at any point while playing, and the cartridge rebuilds itself as a **Quine**, downloading a brand-new `.png` containing your live screenshot and a byte-exact deterministic snapshot of the entire game world.
 
 ---
 
-## Живая витрина картриджей
+## Live Cartridge Showcase
 
-> **Как попробовать прямо сейчас:**
-> 1. **В браузере:** откройте **[Веб-плеер PlayNewGame (`playnewgame.dev`)](https://playnewgame.dev/)** и запустите любую из 7 игр или перетащите скачанный `.png` на страницу (доступен X-Ray инспектор чанков).
-> 2. **Полностью офлайн (полиглот):** сохраните любую картинку ниже на диск → переименуйте `.png` в `.html` → откройте в браузере без интернета (`file://`).
+> **Try it right now:**
+> 1. **In your browser:** open **[playnewgame.dev](https://playnewgame.dev/)** to play all **7 showcase games** with **Fullscreen mode** (native Fullscreen API + mobile fallback), an **EN/RU language switch**, a live **X-Ray Byte Inspector**, and the **AI Cartridge Builder** — or drag & drop any `.png` cartridge onto the stage.
+> 2. **100% offline (polyglot):** save any image below to disk → rename `.png` to `.html` → open directly in your browser with no internet connection (`file://`).
 
-### Флагманский картридж
+### Flagship Cartridge
 
-| **Aether Spire** *(3D изометрический action-roguelike · 3 биома, 12 арен, 3 босса и 16 реликвий)* |
+| **Aether Spire** *(Isometric 3D action-roguelike · 3 biomes, multi-segment dungeons, 3 bosses & 16 relics)* |
 | :---: |
-| [![Aether Spire — флагманский живой PNG-картридж](showcase/aether-spire.png)](showcase/aether-spire.png) |
-| **Размер:** `391.52 КБ` *(пиксели `218.3 КБ` · сейв `529 Б` → `337 Б` · движок `172.2 КБ`)* |
-| Флагманский 3D action-roguelike с изометрическим WebGL2-рендером (shadow map, bloom, динамический свет от факелов/залпов): 3 биома × 4 комнаты = 12 арен, 3-ударное комбо + Эфирный залп + Рывок с i-frames, 6 врагов + элиты + 3 многофазных босса, 16 реликвий с синергиями (выбор 1 из 3) и нативный мобильный стик + ATK/CAST/DASH. |
-| **Управление:** `WASD` движение · `ЛКМ / J` комбо · `ПКМ / K / E` Эфирный залп · `Space / Shift` рывок · `1–3 / Клик` выбор реликвии · `R` рестарт · **`F9` Snap** |
+| [![Aether Spire — Flagship Live PNG Cartridge](showcase/aether-spire.png)](showcase/aether-spire.png) |
+| **Size:** `391.52 KB` *(pixels `218.3 KB` · save `529 B` → `337 B` · engine `172.2 KB`)* |
+| Flagship 3D action-roguelike built on a custom WebGL2 renderer featuring **real-time planar floor reflections**, **12 dynamic lights**, **Directional Shadow Map**, **Gaussian Bloom + ACES** tone mapping, and **native 2K (`2560×1440`) auto-resolution + FXAA** (cleanly downscaled to `960×540` on `Snap F9`). Fight through **3 biomes × 4 multi-segment walkthrough dungeons & boss arenas**, master a 3-hit melee combo + Aether Cast + i-frame Dash, face 6 enemy archetypes + elites + **3 multi-phase bosses**, draft **16 synergistic relics** (pick 1 of 3), recover with **3 Aether Revives** (*Retry Room* while keeping your relics), and play seamlessly with **mobile touch controls + auto-aim**. |
+| **Controls:** `WASD` move · `LMB / J` 3-hit combo · `RMB / K / E` Aether Cast · `Space / Shift` dash · `1–3 / Click` relic draft · `R` restart · **`F9` Snap** |
 
-### Витрина платформы
+### Platform Showcase
 
-| **Lamplight Pursuit** *(2D стелс-погоня)* | **Solar Cantilever** *(3D физическая диорама)* |
+| **Lamplight Pursuit** *(2D stealth chase)* | **Solar Cantilever** *(3D physics diorama)* |
 | :---: | :---: |
-| [![Lamplight Pursuit — живой PNG-картридж](showcase/lamplight-pursuit.png)](showcase/lamplight-pursuit.png) | [![Solar Cantilever — живой PNG-картридж](showcase/solar-cantilever.png)](showcase/solar-cantilever.png) |
-| **Размер:** `260.84 КБ` *(пиксели `156.8 КБ` · сейв `893 Б` → `489 Б` · движок `102.7 КБ`)* | **Размер:** `268.29 КБ` *(пиксели `142.5 КБ` · сейв `609 Б` → `253 Б` · движок `125.0 КБ`)* |
-| 2D-аркада в подземной шахте: 2D SDF raymarched-тени от фонаря, процедурная графика туши и 3 теневых хищника на графе 2D-навигации (`nav2d`). Поддерживает сенсорный мультитач Touch-UI. | 3D-головоломка на баланс и инерцию при дневном свете (**5 уровней**): самописный WebGL2 3D-рендер, shadow map, Sobel-обводка по глубине/нормалям, процедурные меши, вода и Touch-UI. |
-| **Управление:** `A/D` бег · `Space/W` прыжок и отскок от стен · `Мышь` фонарь · `ЛКМ/Shift` фокус · `R` рестарт · **`F9` Snap** | **Управление:** `Клик/перетаскивание` блоков и чаш · `Перетаскивание неба / WASD` камера · `1/2 (Q/E)` стопоры · `R` рестарт · `N` уровень · **`F9` Snap** |
+| [![Lamplight Pursuit — Live PNG Cartridge](showcase/lamplight-pursuit.png)](showcase/lamplight-pursuit.png) | [![Solar Cantilever — Live PNG Cartridge](showcase/solar-cantilever.png)](showcase/solar-cantilever.png) |
+| **Size:** `260.84 KB` *(pixels `156.8 KB` · save `893 B` → `489 B` · engine `102.7 KB`)* | **Size:** `268.29 KB` *(pixels `142.5 KB` · save `609 B` → `253 B` · engine `125.0 KB`)* |
+| Underground 2D stealth-platformer with raymarched 2D SDF lantern shadows, procedural ink aesthetics, and 3 shadow stalkers hunting over a 2D navigation graph (`nav2d`). Includes multi-touch mobile controls. | Daylight 3D balance & inertia puzzle (**5 levels**): custom WebGL2 3D renderer, directional shadow map, depth/normal Sobel outlines, procedural meshes, animated water, and mobile Touch UI. |
+| **Controls:** `A/D` run · `Space/W` jump & wall-kick · `Mouse` aim lantern · `LMB/Shift` focus · `R` restart · **`F9` Snap** | **Controls:** `Click/Drag` weights & trays · `Drag sky / WASD` orbit camera · `1/2 (Q/E)` stoppers · `R` restart · `N` next level · **`F9` Snap** |
 
-| **Jade Serpent** *(2D храмовый шутер по сплайну)* | **Horizon Drift** *(3D закатная пустыня и багги)* |
+| **Jade Serpent** *(2D temple spline shooter)* | **Horizon Drift** *(3D sunset desert buggy)* |
 | :---: | :---: |
-| [![Jade Serpent — живой PNG-картридж](showcase/jade-serpent.png)](showcase/jade-serpent.png) | [![Horizon Drift — живой PNG-картридж](showcase/horizon-drift.png)](showcase/horizon-drift.png) |
-| **Размер:** `304.51 КБ` *(пиксели `203.9 КБ` · сейв `244 Б` → `159 Б` · движок `100.0 КБ`)* | **Размер:** `247.24 КБ` *(пиксели `147.6 КБ` · сейв `205 Б` → `105 Б` · движок `99.1 КБ`)* |
-| Храмовый marble-shooter (**12 уровней**): сплайн-трассы, цепочки 3+, магнитные откаты и каскадные комбо, спецшары Slow / Reverse / Bomb, 3D-шейдинг шаров и нативное сенсорное управление. | Аркадный 3D-багги в бесконечной закатной пустыне: процедурный террейн-чанк дюн, 4-колёсная подвеска, дрифт, трамплины с Air-бонусом, маяки со столбом света, нитро и мобильный D-Pad. |
-| **Управление:** `Мышь / Тап` прицел и выстрел · `ПКМ / E / Тап по идолу` смена шара · `R` рестарт · **`F9` Snap** | **Управление:** `W/S` или `↑/↓` газ/тормоз · `A/D` или `←/→` руль · `Space/Shift` нитро и дрифт · `R` рестарт · **`F9` Snap** |
+| [![Jade Serpent — Live PNG Cartridge](showcase/jade-serpent.png)](showcase/jade-serpent.png) | [![Horizon Drift — Live PNG Cartridge](showcase/horizon-drift.png)](showcase/horizon-drift.png) |
+| **Size:** `304.51 KB` *(pixels `203.9 KB` · save `244 B` → `159 B` · engine `100.0 KB`)* | **Size:** `247.24 KB` *(pixels `147.6 KB` · save `205 B` → `105 B` · engine `99.1 KB`)* |
+| Temple marble-shooter (**12 handcrafted levels**): spline tracks, 3+ color chains, magnetic pull-backs, cascading combos, Slow / Reverse / Bomb orbs, 3D-shaded marbles, and native touch aiming. | Arcade 3D dune buggy across an endless sunset desert: procedural sliding terrain chunks, 4-wheel suspension physics, drifts, jump ramps with Air bonuses, light-pillar beacons, nitro, and mobile D-Pad. |
+| **Controls:** `Mouse / Tap` aim & shoot · `RMB / E / Tap idol` swap orb · `R` restart · **`F9` Snap** | **Controls:** `W/S` or `↑/↓` throttle/brake · `A/D` or `←/→` steer · `Space/Shift` nitro & drift · `R` restart · **`F9` Snap** |
 
-### Картриджи, созданные внешним ИИ по скиллу PlayNewGame
+### Built by External AI via the PlayNewGame Skill
 
-Оба картриджа ниже полностью созданы внешним ИИ по публичному гайду [`create-game-skill.md`](docs/architecture/create-game-skill.md):
+Both cartridges below were generated end-to-end by external AI models using the public skill guide [`create-game-skill.md`](docs/architecture/create-game-skill.md):
 
-| **Chroma Snake** *(2D цветная змейка)* | **Vesper Ward** *(3D коридорный FPS)* |
+| **Chroma Snake** *(2D chromatic snake)* | **Vesper Ward** *(3D corridor FPS)* |
 | :---: | :---: |
-| [![Chroma Snake — живой PNG-картридж](showcase/chroma-snake.png)](showcase/chroma-snake.png) | [![Vesper Ward — живой PNG-картридж](showcase/vesper-ward.png)](showcase/vesper-ward.png) |
-| **Размер:** `56.16 КБ` *(пиксели `15.3 КБ` · сейв `30 Б` → `32 Б` · движок `40.5 КБ`)* | **Размер:** `97.16 КБ` *(пиксели `31.1 КБ` · сейв `93 Б` → `86 Б` · движок `65.6 КБ`)* |
-| Минималистичная цветная аркадная змейка на чистом WebGL2: каждый съеденный фрукт добавляет сегмент соответствующего цвета, процедурная графика и нативные жесты свайп/тап + портретный тач-пад. | Ретро 3D коридорный шутер от первого лица (**3 сектора**): процедурные стены и противники, процедурный звук выстрелов/эмбиента, 360° обзор мышью и мобильный D-Pad + свайп-прицеливание. |
-| **Управление:** `Стрелки / WASD` поворот · `Тап или свайп` на мобильном · `R` рестарт · **`F9` Snap** | **Управление:** `WASD / ↑↓` движение · `Мышь / ←→ / Q-E` обзор · `ЛКМ / Space` выстрел · `Тач: D-Pad + свайп + Action` · `R` рестарт · **`F9` Snap** |
+| [![Chroma Snake — Live PNG Cartridge](showcase/chroma-snake.png)](showcase/chroma-snake.png) | [![Vesper Ward — Live PNG Cartridge](showcase/vesper-ward.png)](showcase/vesper-ward.png) |
+| **Size:** `56.16 KB` *(pixels `15.3 KB` · save `30 B` → `32 B` · engine `40.5 KB`)* | **Size:** `97.16 KB` *(pixels `31.1 KB` · save `93 B` → `86 B` · engine `65.6 KB`)* |
+| Crisp arcade snake in pure WebGL2 where every fruit appends a matching colored segment, featuring procedural visuals, swipe/tap gestures, and a portrait touch pad. | Retro 3D first-person corridor shooter (**3 sectors**): procedural walls and enemies, synthesized weapon SFX and ambience, 360° mouse look, and mobile D-Pad + swipe aiming. |
+| **Controls:** `Arrows / WASD` turn · `Tap or swipe` on mobile · `R` restart · **`F9` Snap** | **Controls:** `WASD / ↑↓` move · `Mouse / ←→ / Q-E` look · `LMB / Space` fire · `Touch: D-Pad + swipe + Action` · `R` restart · **`F9` Snap** |
 
 ---
 
-## Как устроен PNG/HTML-полиглот и Quine
+## How the PNG/HTML Polyglot & Quine Work
 
 ```text
 ┌───────────────────┬───────────────────────────────┬──────────────────────┬───────────────────────┐
 │ PNG Signature     │ IHDR + IDAT (960×540 RGB)     │ pnGm (PG01 + deflate)│ IEND + Reset Guard +  │
-│ 89 50 4E 47 ...   │ Санитизированы под HTML5      │ Канонический сейв    │ #png-state (Base64) + │
-│                   │ (LSB-флип синего канала)      │ ≤ 8 КБ               │ #png-engine (JS)      │
+│ 89 50 4E 47 ...   │ HTML5-sanitized zlib stream   │ Canonical save state │ #png-state (Base64) + │
+│                   │ (blue-channel LSB flip)       │ ≤ 8 KB               │ #png-engine (JS)      │
 └───────────────────┴───────────────────────────────┴──────────────────────┴───────────────────────┘
-  ↑ PNG-декодер читает до IEND и показывает стоп-кадр
-  ↑ HTML5-парсер игнорирует мусор до Reset Guard, очищает DOM и запускает #png-engine с #png-state
+  ↑ PNG decoders stop cleanly at IEND and display the freeze-frame
+  ↑ HTML5 parsers skip binary noise until Reset Guard, clear the DOM, and boot #png-engine with #png-state
 ```
 
-- **Ноль внешних зависимостей и ноль сети в рантайме:** чистый strict TypeScript, нативный WebGL2 (GLSL ES 3.00), Web Audio API, `CompressionStream` и `DOMParser`. Все текстуры запекаются процедурно при старте, весь звук синтезируется.
-- **100% валидный PNG и 100% рабочий `.html`:** `DOMParser`-санитайзер проверяет буфер `PNG + HTML_TAIL` и при случайном появлении ломающих HTML-последовательностей внутри `IDAT` флипает 1 младший бит синего канала углового пикселя до полного прохождения проверки.
-- **Строгий детерминизм квиксейва:** вся симуляция работает на `dt = 1/60` и детерминированном PRNG `mulberry32`, а состояние пакуется побитово (`BitWriter`/`BitReader`) и проходит round-trip проверку `serialize → deserialize → serialize`.
-- **Жёсткий бюджет:** итоговый `.png`-картридж ≤ **550 КБ** (целевой диапазон 180–400 КБ), снапшот состояния ≤ **8 КБ**, код `web-player` никогда не попадает внутрь картриджей.
+- **Zero runtime dependencies & zero network requests:** strict TypeScript, native WebGL2 (GLSL ES 3.00), Web Audio API, `CompressionStream`, and `DOMParser`. Every texture is baked procedurally at startup and every sound is synthesized in real time.
+- **100% valid PNG and 100% working `.html`:** the built-in `DOMParser` sanitizer checks the combined `PNG + HTML_TAIL` byte stream; if compressed `IDAT` bytes accidentally contain HTML-breaking sequences, it flips 1 least-significant bit in a corner pixel's blue channel and re-encodes until verification passes.
+- **Strict deterministic quicksaves:** every simulation runs on a fixed `dt = 1/60` step with a deterministic `mulberry32` PRNG and bit-packed state (`BitWriter`/`BitReader`), verified via byte-identical `serialize → deserialize → serialize` round-trip tests.
+- **Hard size budget:** each `.png` cartridge stays under **550 KB** (target 180–400 KB), raw state snapshot ≤ **8 KB**, and `web-player` code never leaks into cartridges.
 
-Полная техническая спецификация — в [`docs/SPEC.md`](docs/SPEC.md).
+Read the full technical specification in [`docs/SPEC.md`](docs/SPEC.md).
 
 ---
 
-## Структура монорепозитория
+## Monorepo Layout
 
 ```text
 PlayNewGame/
 ├── packages/
-│   ├── cartridge-core/      # Ядро формата: PNG/CRC32, pnGm, полиглот-санитайзер, bitstream, Quine-рантайм
-│   ├── proc-kit/            # Переиспользуемые процедурные модули: audio-synth, tex-baker, math3d, nav2d
-│   └── web-player/          # Сайт-витрина для GitHub Pages: галерея, Drag & Drop, «оживающая фотография», X-Ray
+│   ├── cartridge-core/      # Core format: PNG/CRC32, pnGm, polyglot sanitizer, bitstream, 2K resize & Quine runtime
+│   ├── proc-kit/            # Reusable procedural modules: audio-synth, tex-baker, math3d, nav2d
+│   └── web-player/          # GitHub Pages showcase: gallery, Drag & Drop, Living Photo, Fullscreen, EN/RU, X-Ray, AI Builder
 ├── games/
-│   ├── aether-spire/        # Флагман (изометрический 3D action-roguelike: 3 биома, 3 босса, 16 реликвий)
-│   ├── lamplight-pursuit/   # Картридж №1 (2D стелс-погоня со светом и nav2d)
-│   ├── solar-cantilever/    # Картридж №2 (3D физическая головоломка-диорама, 5 уровней)
-│   ├── jade-serpent/        # Картридж №3 (2D храмовый marble-shooter по сплайну, 12 уровней)
-│   ├── horizon-drift/       # Картридж №4 (3D аркадный багги в бесконечной закатной пустыне)
-│   ├── chroma-snake/        # Картридж №5 (2D цветная змейка — собрана внешним ИИ по скиллу)
-│   └── vesper-ward/         # Картридж №6 (3D коридорный FPS, 3 сектора — собран внешним ИИ по скиллу)
+│   ├── aether-spire/        # Flagship (isometric 3D action-roguelike: 3 biomes, 3 bosses, 16 relics, planar reflections, 2K + FXAA)
+│   ├── lamplight-pursuit/   # Cartridge #1 (2D stealth chase with SDF shadows & nav2d)
+│   ├── solar-cantilever/    # Cartridge #2 (3D physics balance diorama, 5 levels)
+│   ├── jade-serpent/        # Cartridge #3 (2D temple spline marble-shooter, 12 levels)
+│   ├── horizon-drift/       # Cartridge #4 (3D sunset desert arcade buggy)
+│   ├── chroma-snake/        # Cartridge #5 (2D chromatic snake — built by external AI via skill)
+│   └── vesper-ward/         # Cartridge #6 (3D corridor FPS, 3 sectors — built by external AI via skill)
 ├── tools/
-│   ├── build-cartridge.ts   # CLI-сборщик .png-картриджей (Vite + headless Chromium)
-│   ├── validate-cartridge.ts# CLI-валидатор PNG/CRC32/IHDR↔IDAT/pnGm/DOMParser/бюджета
-│   └── dev-server.ts        # Локальный Vite dev-сервер с HMR для разработки игр
-├── tests/e2e/               # Сквозные Playwright-гейты: офлайн file://, Quine Snap, web-player + X-Ray
-└── showcase/                # Готовые .png-картриджи для витрины и README
+│   ├── build-cartridge.ts   # CLI .png cartridge bundler (Vite + headless Chromium)
+│   ├── validate-cartridge.ts# CLI validator: PNG/CRC32, IHDR↔IDAT, pnGm, DOMParser & byte budget
+│   └── dev-server.ts        # Local Vite HMR dev server for cartridge development
+├── tests/e2e/               # Playwright E2E gates: offline file://, Quine Snap, mobile touch, web-player + Fullscreen + X-Ray
+└── showcase/                # Prebuilt .png cartridges published to playnewgame.dev and README
 ```
 
 ---
 
-## Быстрый старт и команды разработки
+## Quick Start & Development Commands
 
-Требования: **Node.js ≥ 20** (рекомендуется 22).
+Requirements: **Node.js ≥ 20** (22 recommended).
 
 ```bash
 npm ci
-npx playwright install chromium   # один раз: нужен для build:cartridge и e2e
+npx playwright install chromium   # one-time setup for build:cartridge and e2e
 ```
 
-| Команда | Назначение |
+| Command | Purpose |
 | --- | --- |
-| `npm run dev -- lamplight-pursuit` | Локальный dev-режим с HMR для выбранной игры (`lamplight-pursuit`, `solar-cantilever`, `test`) |
-| `npm run build:cartridge -- <game>` | Собрать готовый `.png`-картридж в `dist/cartridges/<game>.png` |
-| `npm run validate -- <file.png>` | Проверить PNG/CRC32, `IHDR↔IDAT`, `pnGm` round-trip, HTML5 DOMParser и бюджет байт |
-| `npm run dev --workspace=@playnewgame/web-player` | Запустить локально веб-плеер и X-Ray инспектор |
-| `npm run build --workspace=@playnewgame/web-player` | Собрать статику веб-плеера для GitHub Pages (`packages/web-player/dist/`) |
-| `npm run typecheck` | Strict TypeScript проверка всех workspaces |
-| `npm run lint` / `npm run format:check` | ESLint (`--max-warnings 0`) и Prettier |
-| `npm test` | Юнит-тесты Vitest (кодек, полиглот, `proc-kit`, детерминизм обеих игр, `web-player`) |
-| `npm run e2e` | Playwright E2E-гейты (офлайн `file://`, Quine `F9` / `#png-snap`, `web-player` + X-Ray) |
+| `npm run dev -- aether-spire` | Start local Vite HMR dev server for any game (`aether-spire`, `lamplight-pursuit`, `solar-cantilever`, `jade-serpent`, `horizon-drift`, `chroma-snake`, `vesper-ward`, `test`) |
+| `npm run build:cartridge -- <game>` | Build a playable `.png` cartridge into `dist/cartridges/<game>.png` |
+| `npm run validate -- <file.png>` | Verify PNG/CRC32, `IHDR↔IDAT`, `pnGm` round-trip, HTML5 `DOMParser`, and byte budget |
+| `npm run dev --workspace=@playnewgame/web-player` | Run the local web player (`playnewgame.dev`) with Fullscreen mode & X-Ray Inspector |
+| `npm run build --workspace=@playnewgame/web-player` | Build static GitHub Pages bundle into `packages/web-player/dist/` |
+| `npm run typecheck` | Run strict TypeScript checks across all workspaces |
+| `npm run lint` / `npm run format:check` | Run ESLint (`--max-warnings 0`) and Prettier |
+| `npm test` | Run Vitest unit suites (codec, polyglot, `proc-kit`, determinism across all 7 games, `web-player`) |
+| `npm run e2e` | Run Playwright E2E gates (offline `file://`, Quine `F9` / `#png-snap`, mobile touch, `web-player` + Fullscreen + X-Ray) |
 
 ---
 
 ## Create Your Own Cartridge with AI
 
-Вы можете создать собственную автономную `.png`-игру прямо в **ChatGPT, Claude или Gemini** — достаточно скопировать базовый промпт ниже, добавить описание или картинку-референс игры и воспользоваться полным гайд-скиллом [`docs/architecture/create-game-skill.md`](docs/architecture/create-game-skill.md).
+You can build your own self-contained `.png` game directly in **ChatGPT, Claude, or Gemini** — copy the base prompt below, add your game idea or a reference image, and follow the public skill guide [`docs/architecture/create-game-skill.md`](docs/architecture/create-game-skill.md).
 
-1. **Скопируйте промпт** ниже (или нажмите **«Скопировать промпт»** в [веб-плеере](https://playnewgame.dev/)).
-2. **Вставьте в ChatGPT / Claude / Gemini** вместе с идеей или эскизом желаемой игры.
-3. **Соберите и проверьте картридж** (`npm run build:cartridge -- <my-game>` + `npm run validate`) и перетащите получившийся `.png` в плеер.
+1. **Copy the base prompt** below (or click **Copy Prompt** in the **[playnewgame.dev](https://playnewgame.dev/)** web player).
+2. **Paste it into ChatGPT / Claude / Gemini** alongside your concept or sketch.
+3. **Build and validate the cartridge** (`npm run build:cartridge -- <my-game>` + `npm run validate`), then drop the resulting `.png` straight into the web player.
 
 ```text
 Read the PlayNewGame cartridge creation skill and SDK contract from this repository:
@@ -147,12 +147,12 @@ My game idea (replace with your description or attach a reference image):
 
 ---
 
-## Как создать свой картридж (гайд для разработчиков)
+## Build Your Own Cartridge (Developer Guide)
 
-1. **Создайте пакет в `games/<your-game>/`:**
-   Добавьте `package.json` (`"name": "@playnewgame/<your-game>"`, `"type": "module"`, `"sideEffects": false`, скрипт `"typecheck": "tsc --noEmit"`), `tsconfig.json` (`"extends": "../../tsconfig.base.json"`) и точку входа `src/index.ts`. Шаблоны — в [`docs/architecture/sdk-and-workspaces.md`](docs/architecture/sdk-and-workspaces.md).
+1. **Create a workspace package in `games/<your-game>/`:**
+   Add `package.json` (`"name": "@playnewgame/<your-game>"`, `"type": "module"`, `"sideEffects": false`, `"scripts": { "typecheck": "tsc --noEmit" }`), `tsconfig.json` (`"extends": "../../tsconfig.base.json"`), and an entry point `src/index.ts`. Templates live in [`docs/architecture/sdk-and-workspaces.md`](docs/architecture/sdk-and-workspaces.md).
 
-2. **Реализуйте контракт `CartridgeGame` из `@playnewgame/cartridge-core`:**
+2. **Implement the `CartridgeGame` contract from `@playnewgame/cartridge-core`:**
 
    ```ts
    import {
@@ -176,16 +176,16 @@ My game idea (replace with your description or attach a reference image):
          controlsHint: 'A/D: Move • F9: Snap',
        },
        init(canvas, _audio) {
-         /* WebGL2-контекст, компиляция шейдеров, процедурные текстуры */
+         /* Initialize WebGL2 context, compile shaders, bake procedural textures */
        },
        loadDefaultState() {
-         /* Начальный зрелищный стоп-кадр, который станет картинкой .png */
+         /* Compose an iconic initial freeze-frame that becomes the .png cover */
        },
        step(dt: number, input: InputSnapshot) {
-         /* Фиксированный шаг dt = 1/60, только mulberry32 (без Math.random/Date.now) */
+         /* Fixed-timestep dt = 1/60 simulation using mulberry32 only (no Math.random / Date.now) */
        },
        render(_alpha: number) {
-         /* Чистый рендер без мутации состояния симуляции */
+         /* Pure render pass with zero simulation state mutation */
        },
        serializeState(): Uint8Array {
          const w = new BitWriter();
@@ -202,12 +202,12 @@ My game idea (replace with your description or attach a reference image):
    }
    ```
 
-3. **Соблюдайте инварианты платформы:**
-   - Только нативные API браузера (WebGL2, Web Audio API) и модули `@playnewgame/cartridge-core` / `@playnewgame/proc-kit` — никаких тяжёлых движков, внешних шрифтов, растровых текстур или сетевых запросов.
-   - Обязательный unit-тест детерминизма: `serializeState → deserializeState → serializeState` совпадает побайтово, и N шагов `step()` после восстановления дают идентичное состояние.
-   - Размер итогового `.png` — до **550 КБ** (целевой 180–400 КБ), сырой сейв — до **8 КБ**.
+3. **Respect platform invariants:**
+   - Use only native browser APIs (WebGL2, Web Audio API) plus `@playnewgame/cartridge-core` / `@playnewgame/proc-kit` — no heavy game engines, external fonts, raster image/audio assets, or network calls.
+   - Include a determinism unit test verifying byte-identical `serializeState → deserializeState → serializeState` round-trip and identical simulation output after N `step()` ticks.
+   - Keep the final `.png` ≤ **550 KB** (target 180–400 KB) and raw state snapshot ≤ **8 KB**.
 
-4. **Соберите и прогоните все гейты:**
+4. **Build and run every verification gate:**
 
    ```bash
    npm run dev -- my-game
@@ -216,10 +216,10 @@ My game idea (replace with your description or attach a reference image):
    CARTRIDGE_PATH=dist/cartridges/my-game.png npm run e2e
    ```
 
-5. **Откройте PR:** убедитесь, что `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test` и `npm run e2e` зелёные — GitHub Actions автоматически проверит те же гейты.
+5. **Open a Pull Request:** make sure `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, and `npm run e2e` are green — GitHub Actions enforces the exact same gates.
 
 ---
 
-## Лицензия
+## License
 
-Проект распространяется под лицензией **[MIT](LICENSE)**.
+PlayNewGame is released under the **[MIT License](LICENSE)**.
